@@ -86,6 +86,10 @@ class NativeStickerTests(unittest.TestCase):
             profile = directory / "wechat"
             client = EmbeddedStickerApi("embedded-test", profile, wait=10)
             self.assertFalse(client._request("GET", "")["authenticated"])
+            for route in ("/groups", "/messages", "/calls"):
+                with self.subTest(route=route):
+                    with self.assertRaisesRegex(StickerApiError, "http_404"):
+                        client._request("GET", route)
             image = directory / "test.png"
             Image.new("RGBA", (24, 24), (25, 100, 175, 255)).save(image)
             data = image.read_bytes()
