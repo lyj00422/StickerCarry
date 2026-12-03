@@ -7,10 +7,6 @@
 
 **[下载 Windows 版](https://github.com/lyj00422/WeChat-QQ-sticker/releases/latest)** · Windows 10 / 11 x64
 
-![微信收藏管理界面：表情按顺序编号，已选中三张、待删除两张，修改尚未应用。](docs/images/favorites-management.png)
-
-*截图使用离线演示数据。「待删除」是未提交的修改，不代表账号里的表情已经删除。*
-
 ## 下载并启动
 
 在发布页的 **Assets** 下载文件名以 `-win-x64.zip` 结尾的压缩包，不要选 `Source code`。解压整个文件夹，双击 `WeChat-QQ-Sticker.exe`，保留同目录的 `runtime` 文件夹。
@@ -20,17 +16,6 @@
 1. 在首页选「QQ → 微信」或「微信 → QQ」。登录来源账号后，点「导出 QQ 收藏」或「导出微信收藏」。如果手头已有图片，点左侧文件夹区的 `+` 添加目录，再选中它。
 2. 第一次先勾一张，点「导入选中」，按提示登录目标账号。目标平台确认收到后，这张图会标为「已导入」。
 3. 试成功后再批量导入。有没成功的图片，可以用「待导入」筛选后继续处理。
-
-![QQ 到微信的选图界面：三张表情被勾选，右下角显示「已选 3 张」和「导入选中」。](docs/images/sticker-selection.png)
-
-*选图界面使用离线演示表情，未执行导入或同步。*
-
-<details>
-<summary>查看启动页：选择迁移方向</summary>
-
-![启动页有「QQ → 微信」和「微信 → QQ」两个方向入口。](docs/images/direction-picker.png)
-
-</details>
 
 ## 表情整理：拖动排序、批量删除
 
