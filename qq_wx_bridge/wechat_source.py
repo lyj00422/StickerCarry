@@ -25,6 +25,75 @@ def _detect_image_ext(data):
     return ""
 
 
+def favorite_list(client, *, refresh=False):
+    if refresh:
+        if client._request("GET", "").get("authenticated") is not True:
+            raise StickerApiError("login_required")
+        job = client._request(
+            "POST",
+            "/sticker-syncs",
+            payload={"scope": "saved"},
+            key=f"qqwx-sync-{uuid.uuid4()}",
+        )
+        client._wait_job(f"/jobs/{client._id(job)}", lambda: False)
+    saved = client._request("GET", "/custom-stickers")
+    return {
+        "items": [
+            {"id": client._id(item), "label": item.get("caption")}
+            for item in saved["items"]
+        ],
+        "revision": saved["revision"],
+        "canReorder": True,
+    }
+
+
+def favorite_image(client, sticker_id):
+    asset = client._request("GET", f"/custom-stickers/{sticker_id}").get("original")
+    if not asset or asset.get("state") != "available":
+        job = client._request(
+            "POST",
+            "/sticker-downloads",
+            payload={"stickerId": sticker_id},
+            key=f"qqwx-preview-{uuid.uuid4()}",
+        )
+        client._wait_job(f"/jobs/{client._id(job)}", lambda: False)
+        asset = client._request("GET", f"/custom-stickers/{sticker_id}").get("original")
+    if asset and asset.get("state") == "available":
+        return client._request(
+            "GET", f"/media/{client._id(asset)}/content", max_bytes=MAX_SOURCE_BYTES
+        )
+    return None
+
+
+def reorder_favorites(client, revision, original, order, *, should_stop, on_progress):
+    saved = favorite_list(client, refresh=True)
+    current = [item["id"] for item in saved["items"]]
+    if saved["revision"] != revision or current != original:
+        raise StickerApiError("favorites_changed")
+    for index, identity in enumerate(order):
+        if should_stop():
+            return {"ok": False, "status": "cancelled", "collection": saved}
+        if current[index] != identity:
+            job = client._request(
+                "PATCH",
+                f"/custom-stickers/{identity}",
+                payload={"position": {"afterId": order[index - 1] if index else None}},
+                key=f"qqwx-order-{uuid.uuid4()}",
+                if_match=f'"{saved["revision"]}"',
+            )
+            completed = client._wait_job(f"/jobs/{client._id(job)}", lambda: False)
+            current.remove(identity)
+            current.insert(index, identity)
+            saved = favorite_list(client)
+            if (
+                saved["revision"] != completed.get("result", {}).get("revision")
+                or [item["id"] for item in saved["items"]] != current
+            ):
+                raise StickerApiError("favorites_changed")
+        on_progress(index + 1, index + 1, {})
+    return {"ok": True, "collection": saved}
+
+
 def export_saved(client, output_dir, *, should_stop=None, on_progress=None):
     """Save original media without transcoding and retain downloaded files on cancellation."""
     should_stop = should_stop or (lambda: False)

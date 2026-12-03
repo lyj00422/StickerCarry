@@ -85,7 +85,7 @@ def build_release(node_zip, installer, staging, version):
     ]
     desktop_assets = [
         arg
-        for name in ("desktop.html", "desktop.css", "desktop.js")
+        for name in ("desktop.html", "desktop.css", "desktop.js", "app-icon.svg", "app-icon.ico")
         for arg in ("--add-data", f"{ROOT / 'qq_wx_bridge' / name};qq_wx_bridge")
     ]
     subprocess.run(
@@ -96,6 +96,8 @@ def build_release(node_zip, installer, staging, version):
             "--noconfirm",
             "--onefile",
             "--windowed",
+            "--icon",
+            str(ROOT / "qq_wx_bridge" / "app-icon.ico"),
             "--name",
             APP_NAME,
             "--distpath",

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from . import media, qq_source, wechat_source
+from . import media, qq_bridge, qq_source, wechat_source
 from .qq_bridge import QQBridge, import_images
 from .pipeline import Pipeline
 from .sticker_api import (
@@ -41,6 +41,10 @@ class Desktop:
         self._pipeline = Pipeline(Path(args.work_dir).resolve())
         self._settings = self._pipeline.work_dir / "library.json"
         self._default = Path(args.exports).resolve()
+        self._old_exports = (
+            self._default.with_name("exports") if self._default.name == "导出" else None
+        )
+        self._wechat_slot = self._pipeline.work_dir / "wechat-account.json"
         self._output = self._default
         self._folders = [self._default]
         try:
@@ -52,7 +56,7 @@ class Desktop:
                     if path not in self._folders:
                         self._folders.append(path)
             output = Path(saved.get("output", str(self._default))).resolve()
-            if output in self._folders:
+            if output in self._folders and output != self._old_exports:
                 self._output = output
         except (OSError, ValueError, AttributeError, TypeError):
             pass
@@ -75,6 +79,7 @@ class Desktop:
         runtime = args.qq_runtime_dir or app_dir / "runtime" / "qq"
         self._qq_bridge = QQBridge(runtime, state)
         self._files = {"wechat": {}, "qq": {}}
+        self._favorites = {}
         self._lock = threading.Lock()
         self._login_lock = threading.Lock()
         self._scan_lock = threading.Lock()
@@ -86,7 +91,11 @@ class Desktop:
         """在桌面会话中复用同一个微信核心。"""
         with self._client_lock:
             if self._client is None:
-                client = make_client(self._args)
+                args = self._args
+                if self._wechat_slot.is_file():
+                    account = json.loads(self._wechat_slot.read_text(encoding="utf-8"))
+                    args = type(args)(**{**vars(args), "account": account})
+                client = make_client(args)
                 namespace = sha256(client.journal_namespace.encode()).hexdigest()
                 name = f"login-embedded-{namespace}.json"
                 self._login_path = self._pipeline.work_dir / name
@@ -117,7 +126,12 @@ class Desktop:
     def _wechat_connection(client):
         account = client._request("GET", "")
         if account.get("authenticated") is True:
-            return {"state": "succeeded"}
+            username = account.get("ownUsername")
+            return (
+                {"state": "succeeded", "account": username}
+                if username
+                else {"state": "succeeded"}
+            )
         if account.get("connection") == "reconnecting":
             return {"state": "reconnecting"}
         return {"state": "idle"}
@@ -224,10 +238,6 @@ class Desktop:
             self._save_folders()
         return {"ok": True}
 
-    def accounts(self):
-        """列出 OhMyMeme 提取流程识别的 QQNT 账号。"""
-        return qq_source.list_accounts(self._args.ini, self._args.userdata)
-
     def login_qq(self, start=False, known_qr=None):
         try:
             return self._qq_bridge.login(start, known_qr)
@@ -251,12 +261,43 @@ class Desktop:
             code = "qq_runtime_error" if platform == "qq" else "work_dir_error"
             return {"state": "error", "code": code}
 
+    def logout(self, platform):
+        if platform not in self._files:
+            raise ValueError("invalid_target")
+        try:
+            with self._lock:
+                if self._active:
+                    raise StickerApiError("task_running")
+                if platform == "qq":
+                    self._qq_bridge.logout()
+                else:
+                    with self._login_lock:
+                        client = self._get_client()
+                        client._request("POST", "/auth/logout-local")
+                        # A profile remains bound to its original WeChat identity.
+                        temporary = self._wechat_slot.with_suffix(".tmp")
+                        temporary.write_text(
+                            json.dumps(f"wechat-{uuid.uuid4().hex}"), encoding="utf-8"
+                        )
+                        temporary.replace(self._wechat_slot)
+                        with self._client_lock:
+                            self._client = None
+                            self._login_path = None
+                        del client
+                self._favorites.pop(platform, None)
+            return {"ok": True}
+        except (OSError, StickerApiError, ValueError) as error:
+            return {"ok": False, "error": str(error)}
+
     def _wechat_export_path(self):
         client = self._get_client()
-        namespace = sha256(client.journal_namespace.encode()).hexdigest()[:16]
+        account = self._wechat_connection(client).get("account")
+        namespace = sha256((account or client.journal_namespace).encode()).hexdigest()[
+            :16
+        ]
         return self._wx_output / namespace
 
-    def _qq_history(self):
+    def _qq_account(self):
         session = self._qq_bridge.connection()
         account = session.get("account")
         if (
@@ -266,7 +307,10 @@ class Desktop:
             or not account.isdecimal()
         ):
             raise StickerApiError("qq_login_required")
-        return self._pipeline.work_dir / "qq-imports" / account
+        return account
+
+    def _qq_history(self):
+        return self._pipeline.work_dir / "qq-imports" / self._qq_account()
 
     def _imported_paths(self, target, files):
         try:
@@ -315,18 +359,14 @@ class Desktop:
         """汇总所有目录，重叠目录的同一路径只显示一次。"""
         if target not in self._files:
             raise ValueError("invalid_target")
-        wx_output = None
-        if target == "qq":
-            try:
-                wx_output = self._wechat_export_path()
-            except StickerApiError:
-                pass
+        wx_output = self._wx_output if target == "qq" else None
         with self._scan_lock:
             with self._lock:
                 folders = [
                     path
                     for path in self._folders
-                    if target == "wechat" or path != self._default
+                    if target == "wechat"
+                    or path not in (self._default, self._output, self._old_exports)
                 ]
                 output = (
                     str(self._output)
@@ -335,23 +375,58 @@ class Desktop:
                 )
             if wx_output is not None and wx_output not in folders:
                 folders.insert(0, wx_output)
+            if (
+                target == "wechat"
+                and self._old_exports
+                and self._old_exports.is_dir()
+                and self._old_exports not in folders
+            ):
+                folders.append(self._old_exports)
             files = {}
             sections = []
             for folder in folders:
                 count = 0
+                accounts = {}
                 for path in media.scan_images(folder, include_wxgf=target == "qq"):
                     item_id = path.as_uri()
                     if item_id not in files:
                         files[item_id] = {"path": path, "folders": []}
                     files[item_id]["folders"].append(str(folder))
+                    relative = path.relative_to(folder)
+                    if (
+                        target == "wechat"
+                        and folder in (self._default, Path(output))
+                        and len(relative.parts) > 1
+                    ):
+                        account = relative.parts[0]
+                        if account.isascii() and account.isdecimal():
+                            child = folder / account
+                            files[item_id]["folders"].append(str(child))
+                            accounts[child] = accounts.get(child, 0) + 1
                     count += 1
                 if count:
                     sections.append(
                         {
                             "path": str(folder),
-                            "name": folder.name or str(folder),
+                            "name": "导出"
+                            if (
+                                target == "wechat"
+                                and folder in (self._default, Path(output))
+                            )
+                            else "旧版导出"
+                            if folder == self._old_exports
+                            else folder.name or str(folder),
                             "count": count,
                         }
+                    )
+                    sections.extend(
+                        {
+                            "path": str(path),
+                            "name": f"QQ {path.name}",
+                            "count": total,
+                            "parent": str(folder),
+                        }
+                        for path, total in accounts.items()
                     )
             with self._lock:
                 self._files[target] = files
@@ -380,18 +455,101 @@ class Desktop:
             path = item["path"]
             if path.resolve() != path or path.stat().st_size > 16 * 1024 * 1024:
                 return None
-            with Image.open(path) as image:
-                if image.width * image.height > 16 * 1024 * 1024:
-                    return None
-                image.thumbnail((168, 136))
-                preview = ImageOps.exif_transpose(image).convert("RGBA")
-                with io.BytesIO() as stream:
-                    preview.save(stream, format="WEBP", quality=82)
-                    return "data:image/webp;base64," + base64.b64encode(
-                        stream.getvalue()
-                    ).decode("ascii")
+            return self._thumbnail(path)
         except (OSError, ValueError, Image.DecompressionBombError):
             return None
+
+    @staticmethod
+    def _thumbnail(source):
+        with Image.open(source) as image:
+            if image.width * image.height > 16 * 1024 * 1024:
+                return None
+            image.thumbnail((168, 136))
+            preview = ImageOps.exif_transpose(image).convert("RGBA")
+            with io.BytesIO() as stream:
+                preview.save(stream, format="WEBP", quality=82)
+                return "data:image/webp;base64," + base64.b64encode(
+                    stream.getvalue()
+                ).decode("ascii")
+
+    def _remember_favorites(self, platform, collection):
+        with self._lock:
+            self._favorites[platform] = (
+                collection,
+                {item["id"] for item in collection["items"]},
+            )
+        return collection
+
+    def favorites(self, platform):
+        try:
+            if platform == "qq":
+                saved = qq_bridge.favorite_list(self._qq_bridge)
+            elif platform == "wechat":
+                saved = wechat_source.favorite_list(self._get_client(), refresh=True)
+            else:
+                raise ValueError("invalid_platform")
+            return {"ok": True, "collection": self._remember_favorites(platform, saved)}
+        except (OSError, StickerApiError, ValueError) as error:
+            return {"ok": False, "error": str(error)}
+
+    def favorite_thumbnail(self, platform, identity, revision):
+        with self._lock:
+            snapshot = self._favorites.get(platform)
+            if (
+                not snapshot
+                or snapshot[0]["revision"] != revision
+                or identity not in snapshot[1]
+            ):
+                return None
+        try:
+            image = (
+                qq_bridge.favorite_image(revision, identity)
+                if platform == "qq"
+                else wechat_source.favorite_image(self._get_client(), identity)
+            )
+            return self._thumbnail(io.BytesIO(image)) if image else None
+        except (OSError, ValueError, StickerApiError, Image.DecompressionBombError):
+            return None
+
+    def reorder_favorites(self, platform, revision, order):
+        with self._lock:
+            snapshot = self._favorites.get(platform)
+        if not snapshot or snapshot[0]["revision"] != revision:
+            return {"ok": False, "error": "favorites_changed"}
+        saved, identities = snapshot
+        if not saved["canReorder"]:
+            return {"ok": False, "error": "qq_reorder_unavailable"}
+        if (
+            not isinstance(order, list)
+            or len(order) != len(identities)
+            or not all(isinstance(item, str) for item in order)
+            or set(order) != identities
+        ):
+            return {"ok": False, "error": "invalid_favorites_order"}
+        original = [item["id"] for item in saved["items"]]
+
+        def run():
+            if platform == "qq":
+                if self._stop.is_set():
+                    return {"ok": False, "status": "cancelled"}
+                confirmed = qq_bridge.reorder_favorites(
+                    self._qq_bridge, revision, original, order
+                )
+                result = {"ok": True, "collection": confirmed}
+            else:
+                result = wechat_source.reorder_favorites(
+                    self._get_client(),
+                    revision,
+                    original,
+                    order,
+                    should_stop=self._stop.is_set,
+                    on_progress=self._progress,
+                )
+            if "collection" in result:
+                self._remember_favorites(platform, result["collection"])
+            return result
+
+        return self._start("reorder_favorites", len(order), run)
 
     def _start(self, kind, total, action):
         """同步占据任务槽位，在后台执行导出或注册。"""
@@ -429,22 +587,30 @@ class Desktop:
             if "total" in _item:
                 self._status["total"] = _item["total"]
 
-    def export_qq(self, qq_number):
-        """将所选 QQ 收藏原样导出到当前目录。"""
+    def export_qq(self):
+        """按当前在线 QQ 账号导出到账号子目录。"""
         args = self._args
         with self._lock:
             output = self._output
-        return self._start(
-            "export",
-            0,
-            lambda: qq_source.extract_files(
-                qq_number,
-                output,
-                ini_path=args.ini,
-                userdata_path=args.userdata,
-                should_stop=self._stop.is_set,
-            ),
-        )
+
+        def run():
+            account = self._qq_account()
+            try:
+                result = qq_source.extract_files(
+                    account,
+                    output / account,
+                    ini_path=args.ini,
+                    userdata_path=args.userdata,
+                    should_stop=self._stop.is_set,
+                    on_progress=lambda index, total, *_: self._progress(
+                        index, index, {"total": total}
+                    ),
+                )
+                return {**result, "root": str(output)}
+            except FileNotFoundError as error:
+                raise StickerApiError("qq_export_cache_missing") from error
+
+        return self._start("export", 0, run)
 
     def register(self, ids, target="wechat"):
         """仅注册当前方向已显示的条目。"""
@@ -504,7 +670,8 @@ def _desktop_html():
     for name in ("desktop.css", "desktop.js"):
         asset = Path(__file__).with_name(name).read_text(encoding="utf-8")
         template = template.replace(f"/* {name} */", asset, 1)
-    return template
+    icon = Path(__file__).with_name("app-icon.svg").read_text(encoding="utf-8")
+    return template.replace("<!-- app-icon.svg -->", icon, 1)
 
 
 def launch(args):
@@ -530,7 +697,9 @@ def launch(args):
                 background_color="#fafafb",
             )
             api._window.events.closed += api.stop
-            webview.start(gui="edgechromium")
+            webview.start(
+                gui="edgechromium", icon=str(Path(__file__).with_name("app-icon.ico"))
+            )
     except StickerApiError:
         print("桌面应用已运行")
         return 1

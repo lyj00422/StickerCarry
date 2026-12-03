@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.request import urlopen
 
 from PIL import Image
 
@@ -90,6 +91,10 @@ class QQBridge:
         with self._lock:
             self._shutdown()
 
+    def logout(self):
+        with self._lock:
+            self._shutdown()
+
     def request(self, method, params=None, timeout=25):
         with self._lock:
             if self._closed:
@@ -132,7 +137,9 @@ class QQBridge:
         if self._process is None:
             return {"state": "idle"}
         status = self.request("login", {"statusOnly": True})
-        return {key: status[key] for key in ("state", "code", "account") if key in status}
+        return {
+            key: status[key] for key in ("state", "code", "account") if key in status
+        }
 
 
 def _collection(client):
@@ -151,6 +158,55 @@ def _collection(client):
         if isinstance(item.get("emojiId"), str) and item["emojiId"]
     }
     return digests, ids
+
+
+def favorite_list(client):
+    snapshot = client.request("list")
+    account = snapshot.get("account")
+    if not isinstance(account, str) or not account.isascii() or not account.isdigit():
+        raise StickerApiError("qq_invalid_response")
+    items = []
+    for item in snapshot["items"]:
+        identity = item["emojiId"]
+        if not isinstance(identity, str) or not identity:
+            raise StickerApiError("qq_invalid_response")
+        items.append({"id": identity})
+    if len({item["id"] for item in items}) != len(items):
+        raise StickerApiError("qq_invalid_response")
+    return {
+        "items": items,
+        "revision": account,
+        "canReorder": snapshot.get("canReorder") is True,
+    }
+
+
+def reorder_favorites(client, account, original, order, delays=(0, 0.8, 1.6)):
+    client.request(
+        "reorder",
+        {"account": account, "original": original, "order": order},
+        timeout=60,
+    )
+    for delay in delays:
+        time.sleep(delay)
+        saved = favorite_list(client)
+        if saved["revision"] != account:
+            raise StickerApiError("favorites_changed")
+        observed = [item["id"] for item in saved["items"]]
+        if observed == order:
+            return saved
+        if observed != original:
+            raise StickerApiError("qq_reorder_unconfirmed")
+    raise StickerApiError("qq_reorder_unconfirmed")
+
+
+def favorite_image(account, identity):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", identity):
+        return None
+    with urlopen(
+        f"https://p.qpic.cn/qq_expression/{account}/{identity}/0", timeout=8
+    ) as response:
+        data = response.read(MAX_SOURCE_BYTES + 1)
+    return data if len(data) <= MAX_SOURCE_BYTES else None
 
 
 def _stage(path, directory):

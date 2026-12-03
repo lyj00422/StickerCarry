@@ -63,7 +63,7 @@ impl Backend {
         })
     }
 
-    #[pyo3(signature = (method, path, body, mime, key, limit))]
+    #[pyo3(signature = (method, path, body, mime, key, limit, if_match=None))]
     #[allow(clippy::too_many_arguments)]
     fn request<'py>(
         &self,
@@ -74,6 +74,7 @@ impl Backend {
         mime: Option<String>,
         key: Option<String>,
         limit: usize,
+        if_match: Option<String>,
     ) -> PyResult<(u16, Bound<'py, PyBytes>)> {
         let (status, data) = py.detach(move || {
             let mut request = Request::builder()
@@ -85,6 +86,9 @@ impl Backend {
             }
             if let Some(key) = key {
                 request = request.header("Idempotency-Key", key);
+            }
+            if let Some(if_match) = if_match {
+                request = request.header("If-Match", if_match);
             }
             let request = request
                 .body(Body::from(body))

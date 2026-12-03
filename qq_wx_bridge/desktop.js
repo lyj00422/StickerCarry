@@ -12,8 +12,8 @@ const cardButtons = new Map();
 const sessions = { wechat: { state: 'checking' }, qq: { state: 'checking' } };
 
 const directions = {
-  wechat: { short: 'WX', target: '微信', read: '读取 QQ 收藏' },
-  qq: { short: 'QQ', target: 'QQ', read: '读取 WX 收藏' },
+  wechat: { short: 'WX', target: '微信', read: '导出 QQ 收藏' },
+  qq: { short: 'QQ', target: 'QQ', read: '导出微信收藏' },
 };
 const emptyLibrary = () => ({ output: '', folders: [], items: [] });
 let library = emptyLibrary();
@@ -22,7 +22,16 @@ let folder = '';
 let page = 0;
 let target = 'wechat';
 let filter = 'all';
-let accountReady = false;
+let managing = false;
+let accountDialogPlatform;
+let favoritesPlatform = 'qq';
+let savedFavorites = null;
+let favoriteDraft = [];
+let selectedFavorite = null;
+let draggedFavorite = null;
+let favoritesRequest = 0;
+let favoritesLoading = false;
+const favoritePreviews = new Map();
 let busy = false;
 let loading = false;
 let loadFailed = false;
@@ -54,6 +63,15 @@ const errorMessages = {
   qq_login_required: '请先登录目标 QQ', qq_login_failed: 'QQ 登录失败，请重新连接',
   qq_add_rejected: 'QQ 拒绝收藏这张图片', qq_add_unconfirmed: '收藏列表尚未确认写入，任务已暂停',
   qq_list_failed: '读取 QQ 收藏列表失败', qq_timeout: '等待 QQ 响应超时',
+  qq_export_cache_missing: '请用同一个账号登录电脑版 QQ，打开收藏表情面板，加载完成后再导出。',
+  qq_reorder_unavailable: '当前 QQ 组件或收藏列表不支持排序。',
+  qq_reorder_rejected: 'QQ 拒绝更新收藏顺序。',
+  qq_reorder_unconfirmed: 'QQ 尚未确认新顺序，请刷新收藏。',
+  favorites_changed: '收藏顺序已变化，请重新排序。',
+  sticker_revision_mismatch: '收藏顺序已变化，请重新排序。',
+  http_412: '收藏顺序已变化，请重新排序。',
+  task_running: '请等当前任务结束后再退出登录。',
+  cancelled: '任务已停止。',
   qq_image_unsupported: 'QQ 导入暂不支持该文件格式',
   http_409: '已有操作正在运行，稍后重试',
   login_lan_challenge_failed: '请将手机和电脑连接到同一个网络后重试',
@@ -69,7 +87,8 @@ const errorMessages = {
 const wechatStages = {
   account: '检查微信登录', 'login-attempts': '微信扫码登录', uploads: '处理原图上传',
   'sticker-preparations': '准备微信表情', 'custom-stickers': '访问微信收藏',
-  'sticker-downloads': '读取微信原图', jobs: '查询微信任务', media: '读取表情文件',
+  'sticker-downloads': '读取微信原图', 'sticker-syncs': '同步微信收藏',
+  jobs: '查询微信任务', media: '读取表情文件',
 };
 const unavailableReasons = {
   media_queue_full: '微信组件的媒体任务队列已满，稍后重试',
@@ -95,9 +114,9 @@ function describe(code) {
     const [, stage, reason] = code.split(':');
     const action = wechatStages[stage] || '微信组件请求';
     const detail = unavailableReasons[reason] || '服务暂时无法处理请求，可稍后重试';
-    return `${action}失败 · HTTP 503${reason ? ` / ${reason}` : ''} · ${detail}`;
+    return action + '失败。' + detail;
   }
-  return knownError(code) || code || '操作失败';
+  return knownError(code) || '暂时无法完成操作，请重试。';
 }
 
 function setText(id, text) {
@@ -108,13 +127,15 @@ function setText(id, text) {
 function message(text, error = false) {
   setText('message', text);
   el('message').classList.toggle('error', error);
+  el('message').parentElement.dataset.tone = error ? 'error' : 'neutral';
 }
 
 function renderConnection(platform) {
   const session = sessions[platform];
   const app = directions[platform].short;
   const label = connectionLabels[session.state] || '未连接';
-  const account = platform === 'qq' && session.state === 'succeeded' && /^\d+$/.test(session.account) ? session.account : '';
+  const account = session.state === 'succeeded' ? session.account : '';
+  if (platform === 'qq') setText('qq-account', 'QQ ' + (account || label));
   const button = el(`${platform}-connect`);
   const state = el(`${platform}-session`);
   setText(state.id, label);
@@ -128,7 +149,7 @@ function updateConnection(platform, status) {
   const previous = sessions[platform];
   sessions[platform] = { state: status.state, code: status.code, account: status.account };
   renderConnection(platform);
-  return platform === 'qq' && target === 'qq' && previous.account !== status.account;
+  return platform === target && previous.account !== status.account;
 }
 
 async function watchConnection(platform) {
@@ -143,6 +164,10 @@ async function watchConnection(platform) {
       }
       if (loginGeneration === current && updateConnection(platform, status)
           && !el('workspace').hidden && !busy) {
+        if (managing) {
+          clearFavoriteView();
+          message('目标账号已变化，请重新打开收藏管理。', true);
+        }
         void loadLibrary();
       }
     }
@@ -171,6 +196,7 @@ function invalidateNavigation() {
 
 function openDirection(platform, focus = el('folder-title')) {
   invalidateNavigation();
+  clearFavoriteView();
   target = platform;
   setFilter('all');
   library = emptyLibrary();
@@ -178,7 +204,6 @@ function openDirection(platform, focus = el('folder-title')) {
   page = 0;
   selection.clear();
   previewCache.clear();
-  accountReady = false;
   loadFailed = false;
   loading = true;
 
@@ -190,17 +215,15 @@ function openDirection(platform, focus = el('folder-title')) {
   el('route-target').dataset.platform = platform;
   el('direction-toggle').setAttribute('aria-label', `${directions[source].short} 到 ${direction.short}，切换导入方向`);
   setText('export', direction.read);
+  setFavoriteMode();
   renderOutput('');
-  el('qq').hidden = platform === 'qq';
   el('output-picker').hidden = platform === 'qq';
-  el('qq').replaceChildren(new Option('正在查找账号…', ''));
   showErrors([]);
   message('');
   renderFolders();
   renderGrid();
   showScreen('workspace', focus);
   void loadLibrary();
-  if (platform === 'wechat') void loadAccounts();
 }
 
 function showQr(visible) {
@@ -217,6 +240,18 @@ function returnFromLogin(focus) {
 
 function showWorkspaceFocus(focus) {
   showScreen('workspace', focus && !focus.disabled ? focus : el('folder-title'));
+}
+
+function openAccount(platform, trigger) {
+  const session = sessions[platform];
+  if (session.state !== 'succeeded' && session.state !== 'reconnecting') {
+    void signIn(platform, null, trigger);
+    return;
+  }
+  accountDialogPlatform = platform;
+  setText('account-dialog-title', directions[platform].target + '账号');
+  setText('account-dialog-status', session.account || connectionLabels[session.state]);
+  el('account-dialog').showModal();
 }
 
 async function signIn(platform, onSuccess, trigger) {
@@ -248,7 +283,7 @@ async function signIn(platform, onSuccess, trigger) {
         ++loginGeneration;
         loginIntent = null;
       }
-      if (qqChanged) {
+      if (qqChanged && !managing) {
         const currentDirection = navigation;
         await loadLibrary();
         if (currentDirection !== navigation || current + 1 !== loginGeneration) return;
@@ -273,7 +308,7 @@ async function signIn(platform, onSuccess, trigger) {
     showQr(awaitingScan && Boolean(knownQr) && status.qr === knownQr);
     const terminal = terminalLoginStates.has(status.state);
     const label = status.state === 'awaiting_scan' ? `请使用手机${app}扫码` : loginMessages[status.state];
-    const text = knownError(status.code) || label || describe(status.code);
+    const text = status.code ? describe(status.code) : label || '暂时无法连接，请重试。';
     setText('login-status', text);
     el('login-status').classList.toggle('error', terminal);
     if (terminal) {
@@ -284,22 +319,6 @@ async function signIn(platform, onSuccess, trigger) {
     start = restoring;
     await wait(1300);
   }
-}
-
-async function loadAccounts() {
-  const current = navigation;
-  const select = el('qq');
-  try {
-    const accounts = await api().accounts();
-    if (current !== navigation) return;
-    const options = accounts.map(account => new Option(account.qq, account.qq));
-    select.replaceChildren(...(options.length ? options : [new Option('未找到本机 QQ 账号', '')]));
-    accountReady = options.length > 0;
-  } catch {
-    if (current !== navigation) return;
-    select.replaceChildren(new Option('无法读取 QQNT 账号', ''));
-  }
-  updateControls();
 }
 
 async function loadLibrary() {
@@ -342,10 +361,12 @@ function updateControls() {
   el('register-all').disabled = locked || !library.items.some(item => !item.imported);
   el('select-folder').disabled = locked || !items.some(item => !item.imported);
   el('clear').disabled = !selection.size;
-  el('export').disabled = locked || (target === 'wechat' && !accountReady);
-  el('qq').disabled = busy || !accountReady;
+  el('export').disabled = locked || favoritesLoading || managing;
+  el('manage-favorites').disabled = busy || favoritesLoading;
+  el('qq-account').disabled = busy || favoritesLoading;
+  if (managing) renderFavoriteControls();
   for (const id of ['add', 'output-picker', 'reload']) el(id).disabled = locked;
-  for (const id of ['home', 'direction-toggle', 'qq-connect', 'wechat-connect']) el(id).disabled = busy;
+  for (const id of ['home', 'direction-toggle', 'qq-connect', 'wechat-connect']) el(id).disabled = busy || favoritesLoading;
 }
 
 function updateEmptyState() {
@@ -369,7 +390,7 @@ function renderFolders() {
     const button = document.createElement('button');
     const icon = document.createElement('span');
     const name = document.createElement('span');
-    button.className = 'folder';
+    button.className = item.parent ? 'folder folder-child' : 'folder';
     button.type = 'button';
     button.title = item.path || item.name;
     button.setAttribute('aria-current', String(item.path === folder));
@@ -380,7 +401,9 @@ function renderFolders() {
     button.append(icon, name);
     folderButtons.set(item.path, button);
     button.addEventListener('click', () => {
-      if (folder === item.path) return;
+      if (managing && !leaveDraft()) return;
+      clearFavoriteView();
+      if (folder === item.path) { renderGrid(); return; }
       folderButtons.get(folder)?.setAttribute('aria-current', 'false');
       folder = item.path;
       page = 0;
@@ -514,10 +537,11 @@ async function run(kind, ids) {
   const progress = el('progress');
   progress.hidden = false;
   progress.removeAttribute('value');
-  message(kind === 'register' ? '正在准备导入…' : '正在读取收藏原图…');
+  message(kind === 'register' ? '正在添加到收藏…' : kind === 'reorder' ? '正在更新收藏顺序…' : '正在导出原图…');
   try {
     let start;
-    if (kind === 'export') start = await api().export_qq(el('qq').value);
+    if (kind === 'export') start = await api().export_qq();
+    else if (kind === 'reorder') start = await api().reorder_favorites(target, savedFavorites.revision, favoriteDraft.map(item => item.id));
     else if (kind === 'export_wechat') start = await api().export_wechat();
     else start = await api().register(ids, target);
     if (!start.ok) throw new Error(describe(start.error));
@@ -530,7 +554,7 @@ async function run(kind, ids) {
       if (task.total) {
         progress.max = task.total;
         progress.value = task.processed;
-        message(`已确认 ${task.done} / ${task.total} 张`);
+        message((kind === 'register' ? '已确认 ' + task.done : '已处理 ' + task.processed) + ' / ' + task.total + ' 张');
       }
       await wait(450);
     }
@@ -546,6 +570,18 @@ async function run(kind, ids) {
 
 async function finishTask(kind, task) {
   const result = task.result;
+  if (kind === 'reorder') {
+    if (!result.ok) {
+      await loadFavorites(target);
+      message(describe(result.error || result.status), true);
+      return;
+    }
+    useFavoriteCollection(result.collection);
+    favoritePreviews.clear();
+    renderFavorites();
+    message('收藏顺序已更新。');
+    return;
+  }
   if (kind === 'register') {
     await loadLibrary();
     const total = result.total ?? task.total;
@@ -566,12 +602,18 @@ async function finishTask(kind, task) {
   const refreshHint = loadFailed ? ' · 表情库刷新失败，请重试' : '';
   if (kind === 'export') {
     if (typeof result.copied !== 'number') throw new Error(describe(result.error || result.status));
+    if (result.root && library.folders.some(item => item.path === result.root)) {
+      folder = result.root;
+      page = 0;
+      renderFolders();
+      renderGrid();
+    }
     const summary = `导出 ${result.copied} 张，复用 ${result.reused} 张，跳过 ${result.skipped} 张，失败 ${result.failed.length} 张`;
     message(stopped + summary + refreshHint, loadFailed || result.failed.length > 0);
     showErrors(result.failed.map(item => ({ name: item.source, error: item.error })));
   } else {
     if (typeof result.exported !== 'number') throw new Error(describe(result.error || result.status));
-    const summary = `已读取 ${result.exported} / ${result.total} 张，跳过 ${result.skipped.length} 张`;
+    const summary = `已导出 ${result.exported} / ${result.total} 张，跳过 ${result.skipped.length} 张`;
     message(stopped + summary + refreshHint, loadFailed || result.skipped.length > 0);
     showErrors(result.skipped.map(item => ({ ...item, error: item.reason })));
   }
@@ -589,28 +631,300 @@ function showErrors(items) {
   el('errors').hidden = !list.childElementCount;
 }
 
+function favoritesDirty() {
+  return savedFavorites && favoriteDraft.some((item, index) => item.id !== savedFavorites.items[index].id);
+}
+
+function leaveDraft() {
+  return !favoritesDirty() || window.confirm('放弃尚未应用的排序？');
+}
+
+function favoriteStatus(text, error = false) {
+  message(text, error);
+}
+
+function renderFavoriteControls() {
+  const locked = busy || favoritesLoading;
+  const editable = Boolean(savedFavorites?.canReorder && favoriteDraft.length > 1 && !locked);
+  const selected = editable && selectedFavorite !== null;
+  const dirty = favoritesDirty();
+  el('favorites-position').disabled = !selected;
+  el('favorites-position').max = favoriteDraft.length;
+  el('favorites-move').disabled = !selected;
+  el('favorites-reset').disabled = !editable || !dirty;
+  el('favorites-apply').disabled = !editable || !dirty;
+  el('home').disabled = locked;
+  el('manage-favorites').disabled = locked;
+  el('reload').disabled = locked;
+  el('favorites-grid').setAttribute('aria-busy', String(locked));
+  for (const button of el('favorites-grid').querySelectorAll('button')) {
+    button.disabled = locked;
+    button.draggable = editable;
+    button.setAttribute('aria-pressed', String(button.dataset.id === selectedFavorite));
+  }
+}
+
+function clearFavoriteView() {
+  if (!managing) return;
+  managing = false;
+  ++favoritesRequest;
+  favoritesLoading = false;
+  savedFavorites = null;
+  favoriteDraft = [];
+  selectedFavorite = null;
+  draggedFavorite = null;
+  favoriteObserver.disconnect();
+  favoritePreviews.clear();
+  setFavoriteMode();
+}
+
+function setFavoriteMode() {
+  el('grid-wrap').hidden = managing;
+  el('favorites-wrap').hidden = !managing;
+  el('favorites-actions').hidden = !managing;
+  el('import-filter').parentElement.hidden = managing;
+  el('selection').closest('.library-actions').hidden = managing;
+  setText('manage-favorites', managing ? '返回表情库' : target === 'qq' ? '管理 QQ 收藏' : '管理微信收藏');
+  el('reload').title = managing ? '刷新收藏' : '刷新表情库';
+}
+
+const favoriteObserver = new IntersectionObserver(entries => {
+  for (const { target: tile, isIntersecting } of entries) {
+    if (!isIntersecting) continue;
+    favoriteObserver.unobserve(tile);
+    const { id, platform, revision } = tile.dataset;
+    const key = `${platform}/${revision}/${id}`;
+    if (!favoritePreviews.has(key)) {
+      const generation = favoritesRequest;
+      favoritePreviews.set(key, new Promise(resolve => {
+        favoritePreviewQueue.push(async () => {
+          if (generation !== favoritesRequest || busy) return resolve(null);
+          try {
+            resolve(await api().favorite_thumbnail(platform, id, revision));
+          } catch {
+            resolve(null);
+          }
+        });
+        void drainFavoritePreviews();
+      }));
+    }
+    void favoritePreviews.get(key).then(src => {
+      if (!tile.isConnected) return;
+      if (!src) {
+        tile.querySelector('.favorite-image').textContent = '无预览';
+        return;
+      }
+      const image = document.createElement('img');
+      image.src = src;
+      image.alt = '';
+      image.draggable = false;
+      tile.querySelector('.favorite-image').replaceChildren(image);
+    });
+  }
+}, { root: el('favorites-grid').parentElement });
+
+const favoritePreviewQueue = [];
+let activeFavoritePreviews = 0;
+async function drainFavoritePreviews() {
+  if (activeFavoritePreviews >= previewWorkers) return;
+  activeFavoritePreviews++;
+  try {
+    while (favoritePreviewQueue.length) await favoritePreviewQueue.shift()();
+  } finally {
+    activeFavoritePreviews--;
+  }
+}
+
+function selectFavorite(id) {
+  selectedFavorite = id;
+  el('favorites-position').value = favoriteDraft.findIndex(item => item.id === id) + 1;
+  renderFavoriteControls();
+}
+
+function moveFavorite(id, index) {
+  const from = favoriteDraft.findIndex(item => item.id === id);
+  if (!savedFavorites?.canReorder || busy || favoritesLoading || from < 0 ||
+      !Number.isInteger(index) || index < 0 || index >= favoriteDraft.length) return;
+  const [item] = favoriteDraft.splice(from, 1);
+  favoriteDraft.splice(index, 0, item);
+  selectedFavorite = id;
+  renderFavorites(true);
+  favoriteStatus(favoritesDirty() ? '排序尚未应用' : '');
+}
+
+function renderFavorites(focusSelected = false) {
+  favoriteObserver.disconnect();
+  const platform = favoritesPlatform;
+  const app = directions[platform].target;
+  setText('folder-title', `${app}收藏管理`);
+  setText('favorites-apply', `应用到 ${app}`);
+  setText('favorites-count', savedFavorites ? `${favoriteDraft.length} 张收藏表情` : '');
+  const tiles = favoriteDraft.map((item, index) => {
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    const image = document.createElement('span');
+    const rank = document.createElement('span');
+    button.className = 'favorite-tile';
+    button.type = 'button';
+    Object.assign(button.dataset, { id: item.id, platform, revision: savedFavorites.revision });
+    button.setAttribute('aria-label', item.label ? `第 ${index + 1} 张，${item.label}` : `第 ${index + 1} 张表情`);
+    image.className = 'favorite-image';
+    image.textContent = '…';
+    image.setAttribute('aria-hidden', 'true');
+    rank.className = 'favorite-rank';
+    rank.textContent = index + 1;
+    rank.setAttribute('aria-hidden', 'true');
+    button.append(image, rank);
+    button.addEventListener('click', () => selectFavorite(item.id));
+    button.addEventListener('dragstart', event => {
+      draggedFavorite = item.id;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', item.id);
+    });
+    button.addEventListener('dragover', event => {
+      if (draggedFavorite === null || draggedFavorite === item.id) return;
+      event.preventDefault();
+      button.classList.add('drop-target');
+    });
+    button.addEventListener('dragleave', () => button.classList.remove('drop-target'));
+    button.addEventListener('drop', event => {
+      event.preventDefault();
+      moveFavorite(draggedFavorite, index);
+      draggedFavorite = null;
+    });
+    button.addEventListener('dragend', () => {
+      draggedFavorite = null;
+      el('favorites-grid').querySelectorAll('.drop-target').forEach(tile => tile.classList.remove('drop-target'));
+    });
+    li.append(button);
+    return li;
+  });
+  el('favorites-grid').replaceChildren(...tiles);
+  const empty = el('favorites-empty');
+  empty.hidden = tiles.length > 0;
+  empty.textContent = favoritesLoading ? '正在同步收藏…' : savedFavorites ? '暂无收藏表情' : '';
+  for (const li of tiles) favoriteObserver.observe(li.firstElementChild);
+  if (selectedFavorite !== null) selectFavorite(selectedFavorite);
+  else renderFavoriteControls();
+  if (focusSelected) tiles.find(li => li.firstElementChild.dataset.id === selectedFavorite)?.firstElementChild.focus();
+}
+
+function useFavoriteCollection(collection) {
+  savedFavorites = collection;
+  favoriteDraft = [...collection.items];
+  selectedFavorite = null;
+  el('favorites-position').value = '';
+}
+
+async function loadFavorites(platform) {
+  const request = ++favoritesRequest;
+  favoritesPlatform = platform;
+  favoritesLoading = true;
+  savedFavorites = null;
+  favoriteDraft = [];
+  selectedFavorite = null;
+  favoritePreviews.clear();
+    favoritePreviews.clear();
+    renderFavorites();
+  favoriteStatus('');
+  try {
+    const result = await api().favorites(platform);
+    if (request !== favoritesRequest) return;
+    if (!result.ok) throw new Error(result.error);
+    useFavoriteCollection(result.collection);
+    if (!savedFavorites.canReorder) favoriteStatus(describe('qq_reorder_unavailable'), true);
+  } catch (error) {
+    if (request === favoritesRequest) favoriteStatus(describe(error.message), true);
+  } finally {
+    if (request === favoritesRequest) {
+      favoritesLoading = false;
+      renderFavorites();
+      updateControls();
+    }
+  }
+}
+
+
+el('manage-favorites').addEventListener('click', event => {
+  if (managing) {
+    if (!leaveDraft()) return;
+    clearFavoriteView();
+    message('');
+    renderGrid();
+    return;
+  }
+  const platform = target;
+  void signIn(platform, async () => {
+    managing = true;
+    setFavoriteMode();
+    showErrors([]);
+    await loadFavorites(platform);
+  }, event.currentTarget);
+});
+el('favorites-apply').addEventListener('click', () => {
+  if (managing && favoritesDirty()) void run('reorder');
+});
+el('favorites-reset').addEventListener('click', () => {
+  useFavoriteCollection(savedFavorites);
+  message('已撤销未应用的排序。');
+  renderFavorites();
+});
+el('favorites-move').addEventListener('click', () => moveFavorite(selectedFavorite, el('favorites-position').valueAsNumber - 1));
+el('favorites-position').addEventListener('keydown', event => {
+  if (event.key === 'Enter') el('favorites-move').click();
+});
+el('qq-account').addEventListener('click', event => openAccount('qq', event.currentTarget));
+el('logout').addEventListener('click', async event => {
+  const platform = accountDialogPlatform;
+  const button = event.currentTarget;
+  button.disabled = true;
+  ++loginGeneration;
+  try {
+    const result = await api().logout(platform);
+    if (!result.ok) throw new Error(result.error);
+    ++loginGeneration;
+    updateConnection(platform, { state: 'idle' });
+    if (platform === target) {
+      clearFavoriteView();
+      selection.clear();
+      await loadLibrary();
+    }
+    el('account-dialog').close();
+    message('已退出' + directions[platform].target + '登录。');
+  } catch (error) {
+    setText('account-dialog-status', describe(error.message));
+  } finally {
+    button.disabled = false;
+  }
+});
+
 el('wechat').addEventListener('click', () => openDirection('wechat'));
 el('to-qq').addEventListener('click', () => openDirection('qq'));
 for (const platform of Object.keys(sessions)) {
-  el(`${platform}-connect`).addEventListener('click', event => signIn(platform, null, event.currentTarget));
+  el(`${platform}-connect`).addEventListener('click', event => openAccount(platform, event.currentTarget));
 }
 el('retry').addEventListener('click', () => {
   if (loginIntent) signIn(loginIntent.platform, loginIntent.onSuccess, loginIntent.trigger);
 });
 el('back').addEventListener('click', () => returnFromLogin(loginIntent?.trigger));
 el('home').addEventListener('click', () => {
+  if (managing && !leaveDraft()) return;
+  clearFavoriteView();
   invalidateNavigation();
   showScreen('welcome', el(target === 'wechat' ? 'wechat' : 'to-qq'));
 });
 el('direction-toggle').addEventListener('click', event => {
-  openDirection(target === 'wechat' ? 'qq' : 'wechat', event.currentTarget);
+  if (!managing || leaveDraft()) openDirection(target === 'wechat' ? 'qq' : 'wechat', event.currentTarget);
 });
 el('add').addEventListener('click', () => pick(false));
 el('output-picker').addEventListener('click', () => pick(true));
-el('reload').addEventListener('click', refreshLibrary);
+el('reload').addEventListener('click', () => {
+  if (!managing) void refreshLibrary();
+  else if (!busy && leaveDraft()) void loadFavorites(target);
+});
 el('export').addEventListener('click', event => {
-  if (target === 'wechat') run('export');
-  else signIn('wechat', () => run('export_wechat'), event.currentTarget);
+  const source = target === 'wechat' ? 'qq' : 'wechat';
+  signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), event.currentTarget);
 });
 el('register').addEventListener('click', event => {
   signIn(target, () => {

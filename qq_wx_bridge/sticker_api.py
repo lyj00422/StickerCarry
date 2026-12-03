@@ -264,11 +264,13 @@ class EmbeddedStickerApi(_StickerOperations):
         mime=None,
         key=None,
         max_bytes=None,
+        if_match=None,
     ):
         """在进程内分发请求并复用上游接口的状态和错误语义。"""
         if payload is not None:
             body = json.dumps(payload).encode()
             mime = "application/json"
+        headers = () if if_match is None else (if_match,)
         try:
             status, data = self._backend.request(
                 method,
@@ -277,6 +279,7 @@ class EmbeddedStickerApi(_StickerOperations):
                 mime,
                 key,
                 16 * 1024 * 1024 if max_bytes is None else max_bytes,
+                *headers,
             )
         except RuntimeError as exc:
             raise StickerApiError(str(exc)) from None

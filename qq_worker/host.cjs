@@ -13,6 +13,7 @@ const failure = code => Object.assign(new Error(code), { code });
 let core;
 let messageServices;
 let service;
+let account;
 let activeQr;
 let closed = false;
 
@@ -72,7 +73,8 @@ async function connect() {
     messageServices.loginChannel.on('Login/onLogoutSucceed', disconnected);
     messageServices.loginBridge.register();
   }
-  if (service) status('succeeded', { account: String(login.uin) });
+  account = String(login.uin);
+  if (service) status('succeeded', { account });
 }
 
 async function listFavorites() {
@@ -81,11 +83,31 @@ async function listFavorites() {
     throw failure('qq_list_failed');
   }
   return {
+    account,
+    canReorder: typeof service.orderEmoji === 'function' && response.emojiInfoList.length < 2048,
     items: response.emojiInfoList.map(item => ({
       md5: typeof item.md5 === 'string' ? item.md5.toLowerCase() : '',
       emojiId: String(item.eId || item.resId || ''),
     })),
   };
+}
+
+async function reorderFavorites(params) {
+  const { account: expectedAccount, original, order } = params;
+  const before = await listFavorites();
+  if (!before.canReorder) throw failure('qq_reorder_unavailable');
+  if (expectedAccount !== before.account || JSON.stringify(original) !== JSON.stringify(before.items.map(item => item.emojiId))) {
+    throw failure('favorites_changed');
+  }
+  if (!Array.isArray(order) || order.length !== original.length ||
+      new Set(order).size !== order.length || !order.every(id => id && original.includes(id))) {
+    throw failure('invalid_favorites_order');
+  }
+  const response = await service.orderEmoji(order);
+  if (typeof response?.result === 'number' && response.result !== 0) {
+    throw failure('qq_reorder_rejected');
+  }
+  return { ok: true };
 }
 
 async function addFavorite(path) {
@@ -116,6 +138,7 @@ async function handle(method, params) {
   }
   if (!service) throw failure('qq_login_required');
   if (method === 'list') return listFavorites();
+  if (method === 'reorder') return reorderFavorites(params);
   if (method === 'add') return addFavorite(params.path);
   throw failure('qq_unknown_method');
 }
