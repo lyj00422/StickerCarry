@@ -76,8 +76,21 @@ button:active:not(:disabled) { filter: brightness(.94); }
   line-height: 1.1;
 }
 .sticker-stack { position: relative; flex: 0 0 15rem; height: 11rem; margin-right: 1rem; }
-.app-mark { display: grid; place-items: center; }
-.app-mark svg { width: min(100%, 10rem); filter: drop-shadow(0 .5rem .75rem #2022291c); }
+.sticker-stack span {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 6.1rem;
+  aspect-ratio: 1;
+  background: white;
+  border: .4rem solid white;
+  border-radius: 1.125rem;
+  box-shadow: var(--shadow);
+  font: 2.65rem/1 "Segoe UI Emoji", "Apple Color Emoji", sans-serif;
+}
+.sticker-stack span:nth-child(1) { top: 2.05rem; left: .55rem; transform: rotate(-17deg); background: #dae5fc; }
+.sticker-stack span:nth-child(2) { top: .2rem; left: 5.6rem; transform: rotate(8deg); background: #ffedc5; }
+.sticker-stack span:nth-child(3) { top: 4.35rem; left: 8rem; transform: rotate(16deg); background: #f6dce4; }
 .routes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .875rem; margin-top: 2rem; }
 .route {
   display: flex;

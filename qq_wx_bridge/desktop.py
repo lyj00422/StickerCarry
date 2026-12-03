@@ -670,8 +670,7 @@ def _desktop_html():
     for name in ("desktop.css", "desktop.js"):
         asset = Path(__file__).with_name(name).read_text(encoding="utf-8")
         template = template.replace(f"/* {name} */", asset, 1)
-    icon = Path(__file__).with_name("app-icon.svg").read_text(encoding="utf-8")
-    return template.replace("<!-- app-icon.svg -->", icon, 1)
+    return template
 
 
 def launch(args):

@@ -141,6 +141,7 @@ class DesktopUiTests(unittest.TestCase):
         page = self.page
         expect(page.get_by_role("banner")).to_have_count(0)
         expect(page.locator("#welcome").get_by_role("button")).to_have_count(2)
+        expect(page.locator("#welcome .sticker-stack span")).to_have_text(["🐧", "✨", "😊"])
         expect(page.locator("#welcome")).not_to_have_css("background-image", "none")
         self.enter("#wechat")
         expect(page.get_by_role("banner")).to_have_count(0)
