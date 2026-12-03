@@ -37,7 +37,6 @@ QQ 和微信都在你自己的电脑上发起登录，用手机扫码确认，�
 使用 Windows x64、Python 3.11+、WebView2、Rust 1.93.1、Visual Studio C++ 构建工具和 Strawberry Perl。将 `perl.exe` 所在目录加入 `PATH`。
 
 ```powershell
-python native/fetch_source.py
 python -m pip install .\native
 python -m pip install -e .
 powershell -ExecutionPolicy Bypass -File .\qq_worker\build-runtime.ps1

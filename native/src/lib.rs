@@ -16,7 +16,6 @@ struct Backend {
     runtime: Option<Runtime>,
     core: Arc<Core>,
     router: Router,
-    token: String,
 }
 
 fn error(code: &'static str) -> PyErr {
@@ -33,7 +32,7 @@ impl Backend {
                 .enable_all()
                 .build()
                 .map_err(|_| error("native_runtime_error"))?;
-            let (core, router, token) = runtime.block_on(async {
+            let (core, router) = runtime.block_on(async {
                 let store = Arc::new(
                     Store::open(Path::new(&data_dir)).map_err(|_| error("native_store_error"))?,
                 );
@@ -50,15 +49,13 @@ impl Backend {
                 }
                 core.start_workers()
                     .map_err(|_| error("native_runtime_error"))?;
-                let token = uuid::Uuid::new_v4().simple().to_string();
-                let router = wechat_api::router(core.clone(), &token);
-                Ok::<_, PyErr>((core, router, token))
+                let router = wechat_api::router(core.clone());
+                Ok::<_, PyErr>((core, router))
             })?;
             Ok(Self {
                 runtime: Some(runtime),
                 core,
                 router,
-                token,
             })
         })
     }
@@ -77,10 +74,7 @@ impl Backend {
         if_match: Option<String>,
     ) -> PyResult<(u16, Bound<'py, PyBytes>)> {
         let (status, data) = py.detach(move || {
-            let mut request = Request::builder()
-                .method(method.as_str())
-                .uri(path)
-                .header("Authorization", format!("Bearer {}", self.token));
+            let mut request = Request::builder().method(method.as_str()).uri(path);
             if let Some(mime) = mime {
                 request = request.header("Content-Type", mime);
             }

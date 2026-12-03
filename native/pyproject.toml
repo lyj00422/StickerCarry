@@ -7,7 +7,23 @@ name = "qqwx-native"
 version = "0.2.1"
 requires-python = ">=3.11"
 license = "GPL-3.0-only"
-license-files = ["vendor/agent-wechat/LICENSE", "vendor/agent-wechat/packages/cli/THIRD_PARTY_NOTICES.txt"]
+license-files = [
+    "wechat/LICENSE",
+    "wechat/THIRD_PARTY_NOTICES.txt",
+    "wechat/crates/wechat-calls/LICENSE",
+    "wechat/crates/wechat-calls/LICENSE-OPUS",
+    "wechat/crates/wechat-calls/LICENSE-OPUSIC",
+    "wechat/crates/wechat-calls/NOTICE.md",
+    "wechat/crates/wechat-media/LICENSE",
+    "wechat/crates/wechat-media/LICENSE-CHATLOG",
+    "wechat/crates/wechat-media/NOTICE.md",
+    "wechat/crates/wechat-platform/LICENSE",
+    "wechat/crates/wechat-profile/LICENSE",
+    "wechat/crates/wechat-protocol/LICENSE",
+    "wechat/crates/wechat-protocol/NOTICE",
+    "wechat/crates/wechat-protocol/vendor/silk/LICENSE-MIT",
+    "wechat/crates/wechat-protocol/vendor/silk/LICENSE-SDK",
+]
 
 [tool.maturin]
 module-name = "_qqwx_native"
