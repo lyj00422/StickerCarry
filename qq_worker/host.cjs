@@ -18,7 +18,7 @@ let activeQr;
 let closed = false;
 
 async function connect() {
-  const { prepareSelfHost } = await import('@napuketto/kernel');
+  const { prepareSelfHost } = await import('./napuketto/kernel/index.mjs');
   const env = process.env;
   const host = prepareSelfHost({
     wrapperPath: env.NAPUKETTO_WRAPPER_PATH,

@@ -44,7 +44,7 @@ python -m qq_wx_bridge
 python -m unittest discover -s tests -v
 ```
 
-`python -m qq_wx_bridge --help` 可以查看导出及批处理命令。要打包 Windows ZIP，可安装 `pyinstaller==6.22.3`，下载官方 Node.js 24.16.0 Windows x64 ZIP，然后运行 `python scripts/build-release.py <Node.js ZIP 路径>`。构建脚本校验 Node.js ZIP、下载并验证微软 WebView2 安装程序签名，并按锁文件安装 QQ 登录依赖。成品输出到 `dist/`。 [Node.js 下载目录](https://nodejs.org/dist/v24.16.0/)
+`python -m qq_wx_bridge --help` 可以查看导出及批处理命令。要打包 Windows ZIP，可安装 `pyinstaller==6.22.3`，下载官方 Node.js 24.16.0 Windows x64 ZIP，然后运行 `python scripts/build-release.py <Node.js ZIP 路径>`。构建脚本校验 Node.js ZIP、下载并验证微软 WebView2 安装程序签名，并从仓库内的 TypeScript 构建 QQ 登录和收藏组件。Windows 兼容 DLL 和 7-Zip 单独提取并校验。成品输出到 `dist/`。 [Node.js 下载目录](https://nodejs.org/dist/v24.16.0/)
 
 </details>
 
