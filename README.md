@@ -1,6 +1,6 @@
 # QQ & WX · 表情互传
 
-在 Windows 上把 QQ 收藏表情搬到微信「我的表情」，也可以把微信收藏或本地图片导入 QQ。先预览，再选几张试试，或者一次导入选中的一批。
+在 Windows 上把 QQ 收藏表情搬到微信「我的表情」，也可以把微信收藏或本地图片导入 QQ。
 
 [下载 Windows 版](https://github.com/lyj00422/WeChat-QQ-sticker/releases/latest)
 
