@@ -15,7 +15,9 @@ __pycache__/
 /dist/
 /build/
 /.agent-collab/
-/.pi/git/
+/.pi/
+/HANDOFF.md
+/README.draft.md
 /qq_worker/node_modules/
 /qq_worker/data/
 /wechat-exports/
