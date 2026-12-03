@@ -1,0 +1,156 @@
+/**
+ * 完整启动生命周期（wrapper.node 外部契约）：engine.init → login → session.init → startNT，再等 init 完成信号
+ * （onOpentelemetryInit 为主，onSessionInitComplete 为辅）。session 由 wrapper.NodeIQQNTWrapperSession 构造；
+ * exports 无 NodeI*Adapter/Listener 构造器（实测 89 键），adapter 与 listener 一律传普通 JS 对象。
+ */
+
+import { kernelError, waitFor } from "../../infra/index.js";
+import type { WrapperContext } from "../../native/wrapper/lifecycle.js";
+import {
+    createSessionListener,
+    DependsAdapter,
+    DispatcherAdapter,
+} from "../../native/wrapper/wrapper-adapters.js";
+import type { NodeIKernelSessionListener, WrapperSessionInitConfig } from "../../types/index.js";
+
+export { waitForNetworkConnection } from "./msf-connection.js";
+export type { LoginAccountInfo, LoginResult, QuickLoginOptions } from "./quick-login.js";
+export { listLoginAccounts, quickLogin } from "./quick-login.js";
+
+/** session init 默认超时（毫秒）。 */
+const DEFAULT_INIT_TIMEOUT_MS = 15_000;
+
+/** session 就绪等待默认超时（毫秒）。 */
+const SESSION_READY_TIMEOUT_MS = 30_000;
+
+/** session 就绪轮询间隔（毫秒）。 */
+const SESSION_READY_POLL_MS = 1000;
+
+/**
+ * 等待 QQ 自己完成 session 初始化（自建宿主复用 QQ 已建 session）。
+ *
+ * 背景：QQ 9.9.31 实测——session 由 QQ 主进程自己创建并 init（登录后）。
+ * 我们不自己 init（重复 init 断言 "implementation of IQQNTWrapperSession is not valid"），
+ * 也不自己 create（登录前 create() 干扰 QQ，实测 QQ 退出 code=0）。
+ * 正确做法：等 QQ 的 session 就绪（getMsgService 非 null = 核心 service 已挂载）。
+ */
+export async function waitSessionReady(
+    ctx: WrapperContext,
+    opts: { timeoutMs?: number | undefined } = {},
+): Promise<void> {
+    const { session } = ctx;
+    if (session === null || session === undefined) {
+        throw kernelError("session 未创建", "INVALID_STATE");
+    }
+    const ok = await waitFor(
+        () => {
+            try {
+                const svc = session.getMsgService();
+                return svc !== null && svc !== undefined;
+            } catch {
+                return false;
+            }
+        },
+        opts.timeoutMs ?? SESSION_READY_TIMEOUT_MS,
+        SESSION_READY_POLL_MS,
+    );
+    if (!ok) {
+        throw kernelError("等待 QQ session 就绪超时（QQ 未完成 init）", "TIMEOUT");
+    }
+}
+
+/** 登录连接 + 快速登录的公共入口经文件头 re-export 暴露。 */
+
+/** session 初始化（4 参全为普通 JS 对象，等 init 完成信号）。 */
+export async function initAndStartSession(
+    ctx: WrapperContext,
+    config: WrapperSessionInitConfig,
+    listener: NodeIKernelSessionListener = createSessionListener(),
+    opts: { timeoutMs?: number | undefined } = {},
+): Promise<void> {
+    const { session } = ctx;
+    if (session === null || session === undefined) {
+        throw kernelError("session 未创建", "INVALID_STATE");
+    }
+
+    // adapter / listener 全部用普通 JS 对象（实测 exports 89 键无 NodeI*Adapter/Listener
+    // 构造器；NAPI 反射读取对象方法回调）。
+    const depends = new DependsAdapter();
+    const dispatcher = new DispatcherAdapter();
+
+    const initComplete = watchInitSignal(listener);
+    session.init(config, depends, dispatcher, listener);
+    startSessionBestEffort(ctx, session);
+
+    const ok = await Promise.race([
+        initComplete.then(() => true),
+        waitFor(() => false, opts.timeoutMs ?? DEFAULT_INIT_TIMEOUT_MS).then(() => false),
+    ]);
+    if (!ok) {
+        throw kernelError("session init 超时", "TIMEOUT");
+    }
+}
+
+/** 监听 init 完成信号：onOpentelemetryInit(is_init) 为主，onSessionInitComplete(0) 为辅。 */
+function watchInitSignal(listener: NodeIKernelSessionListener): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+        const onOpentelemetry = listener.onOpentelemetryInit;
+        listener.onOpentelemetryInit = (info) => {
+            if (info.is_init) {
+                resolve();
+            }
+            if (typeof onOpentelemetry === "function") {
+                onOpentelemetry(info);
+            }
+        };
+        const onInitComplete = listener.onSessionInitComplete;
+        listener.onSessionInitComplete = (r) => {
+            if (r === 0 || r === "0") {
+                resolve();
+            } else {
+                reject(kernelError(`session init 失败: ${String(r)}`, "UNKNOWN"));
+            }
+            if (typeof onInitComplete === "function") {
+                onInitComplete(r);
+            }
+        };
+    });
+}
+
+/**
+ * 启动会话（best effort，失败不致命）：**必须先 session.init 后 start**。
+ * 自建宿主实测：顺序颠倒（先 start 后 init）业务 service 不挂载（getMsgService null）；
+ * init 后用 startNT（非 startupSession.start）也失败。NapCat initializeSession 同款：
+ * 有 startupSession 用 start()，否则 startNT(0)。
+ */
+function startSessionBestEffort(
+    ctx: WrapperContext,
+    session: NonNullable<WrapperContext["session"]>,
+): void {
+    if (startupSessionStart(ctx)) {
+        return;
+    }
+    try {
+        session.startNT(0);
+    } catch {
+        try {
+            session.startNT();
+        } catch {
+            // 无 startNT（9.9.31）：忽略，等 init 完成信号
+        }
+    }
+}
+
+/** 有 startupSession 则 start()（失败不致命），返回是否已处理。 */
+function startupSessionStart(ctx: WrapperContext): boolean {
+    const { startupSession } = ctx;
+    if (startupSession === null || typeof startupSession.start !== "function") {
+        return false;
+    }
+    try {
+        startupSession.start();
+    } catch {
+        // start 失败不致命，靠 onOpentelemetryInit/onSessionInitComplete 信号判断
+    }
+    return true;
+}
