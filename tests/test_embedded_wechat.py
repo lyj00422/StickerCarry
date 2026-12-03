@@ -57,7 +57,10 @@ class ClientSelectionTests(unittest.TestCase):
             client._request.assert_called_with("GET", "")
             self.assertFalse(desktop._login_path.exists())
 
-            client._request.return_value = {"authenticated": True, "connection": "online"}
+            client._request.return_value = {
+                "authenticated": True,
+                "connection": "online",
+            }
             self.assertEqual(desktop.connection("wechat"), {"state": "succeeded"})
             self.assertEqual(desktop.login(start=True), {"state": "succeeded"})
             self.assertFalse(desktop._login_path.exists())
@@ -70,7 +73,9 @@ class ClientSelectionTests(unittest.TestCase):
             {"authenticated": True},
         ]
         args = build_parser().parse_args(["desktop"])
-        self.assertEqual(Desktop(args)._login_state(client, "attempt"), {"state": "succeeded"})
+        self.assertEqual(
+            Desktop(args)._login_state(client, "attempt"), {"state": "succeeded"}
+        )
 
 
 @unittest.skipIf(_qqwx_native is None, "install the native wheel first")
@@ -105,11 +110,24 @@ class NativeStickerTests(unittest.TestCase):
             with self.assertRaisesRegex(StickerApiError, "http_404"):
                 client._request("GET", "/login-attempts/missing-attempt")
             status, body = client._backend.request(
-                "GET", "/v1/accounts/embedded-test/login-attempts/missing-attempt",
-                b"", None, None, 4096,
+                "GET",
+                "/v1/accounts/embedded-test/login-attempts/missing-attempt",
+                b"",
+                None,
+                None,
+                4096,
             )
             self.assertEqual(status, 404)
             self.assertIn("code", json.loads(body)["error"])
+            for revision, code in ((None, "http_428"), ("bad-tag", "http_400")):
+                with self.assertRaisesRegex(StickerApiError, code):
+                    client._request(
+                        "PATCH",
+                        "/custom-stickers/" + "a" * 32,
+                        payload={"position": {"afterId": None}},
+                        key="test-placement",
+                        if_match=revision,
+                    )
             result = Pipeline(directory / "tasks").register_api(
                 client,
                 entries=[

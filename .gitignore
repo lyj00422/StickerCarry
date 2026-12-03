@@ -5,6 +5,7 @@ __pycache__/
 .bridge/
 .bridge-local/
 /exports/
+/导出/
 *.log
 *.tmp
 .DS_Store

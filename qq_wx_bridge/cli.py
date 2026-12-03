@@ -24,7 +24,7 @@ def build_parser():
     _wechat_options(desktop, account="qq-wx-test")
     _qq_options(desktop)
     desktop.add_argument("--work-dir", default=str(_DESKTOP_DATA / ".bridge-local"))
-    desktop.add_argument("--exports", default=str(_DESKTOP_DATA / "exports"))
+    desktop.add_argument("--exports", default=str(_DESKTOP_DATA / "导出"))
     desktop.add_argument("--qq-runtime-dir", help="QQ 后台组件目录")
 
     accounts = sub.add_parser("qq-accounts", help="列出 QQNT 本地账号")

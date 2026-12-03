@@ -12,9 +12,7 @@
     <div class="welcome-content">
       <div class="welcome-hero">
         <h1 tabindex="-1" id="welcome-title">QQ 与微信<br>表情互传</h1>
-        <div class="sticker-stack" aria-hidden="true">
-          <span>🐧</span><span>✨</span><span>😊</span>
-        </div>
+        <div class="sticker-stack app-mark" aria-hidden="true"><!-- app-icon.svg --></div>
       </div>
       <div class="routes" aria-label="选择迁移方向">
         <button id="wechat" class="route" type="button" disabled>
@@ -54,7 +52,6 @@
       </div>
 
       <section class="source" aria-label="收藏来源">
-        <select id="qq" aria-label="本机 QQ 账号" disabled></select>
         <div class="source-actions">
           <button id="export" type="button" aria-describedby="output">读取 QQ 收藏</button>
           <button id="output-picker" class="icon-button" type="button" aria-label="更改原图目录" aria-describedby="output" title="更改原图目录">
@@ -77,6 +74,8 @@
     <section id="library" aria-labelledby="folder-title">
       <header class="library-toolbar">
         <h1 id="folder-title" class="ellipsis" tabindex="-1">全部表情</h1>
+        <button id="qq-account" class="quiet account-chip" type="button">QQ 未连接</button>
+        <button id="manage-favorites" type="button">管理微信收藏</button>
         <div class="library-tools">
           <div id="import-filter" class="segmented" role="group" aria-label="筛选导入状态">
             <button type="button" data-filter="all" aria-pressed="true">全部</button>
@@ -95,6 +94,10 @@
           <p id="empty-title" class="empty-title" role="status">暂无表情</p>
         </div>
       </div>
+      <div id="favorites-wrap" tabindex="0" role="region" aria-label="收藏顺序" hidden>
+        <ol id="favorites-grid"></ol>
+        <p id="favorites-empty" class="empty-state" hidden>暂无收藏表情</p>
+      </div>
       <footer class="library-footer">
         <div class="task-status">
           <p id="message" role="status"></p>
@@ -112,6 +115,16 @@
             <p id="selection" role="status"></p>
             <button id="register-all" class="quiet" type="button">导入剩余</button>
             <button id="register" class="primary" type="button">导入选中</button>
+          </div>
+        </div>
+        <div id="favorites-actions" class="library-actions" hidden>
+          <span id="favorites-count"></span>
+          <div class="import-actions">
+            <label for="favorites-position">移到第</label>
+            <input id="favorites-position" type="number" min="1" aria-label="目标位置">
+            <button id="favorites-move" type="button">移动</button>
+            <button id="favorites-reset" class="quiet" type="button">撤销排序</button>
+            <button id="favorites-apply" class="primary" type="button">应用顺序</button>
           </div>
         </div>
       </footer>
@@ -133,6 +146,14 @@
         <span class="session-chevron" aria-hidden="true">›</span>
       </button>
     </div>
+    <dialog id="account-dialog" aria-labelledby="account-dialog-title">
+      <h2 id="account-dialog-title"></h2>
+      <p id="account-dialog-status"></p>
+      <div class="account-dialog-actions">
+        <form method="dialog"><button class="quiet" type="submit">关闭</button></form>
+        <button id="logout" type="button">退出登录</button>
+      </div>
+    </dialog>
   </main>
   <script>/* desktop.js */</script>
 </body>
