@@ -9,13 +9,12 @@ import subprocess
 import sys
 import tempfile
 from urllib.request import urlopen
-from zipfile import ZipFile
 
 from PyInstaller.utils.hooks import copy_metadata
 
+from build_qq_runtime import stage_qq_runtime, verify_node_zip
+
 ROOT = Path(__file__).resolve().parents[1]
-NODE_VERSION = "24.16.0"
-NODE_SHA256 = "edaca9bd58ec8e92037dac4e877d52f6b8f430b81c18b57e264b4e2fb111cd56"
 APP_NAME = "WeChat-QQ-Sticker"
 WEBVIEW2_INSTALLER = "MicrosoftEdgeWebview2Setup.exe"
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
@@ -32,9 +31,10 @@ def main():
     )
     args = parser.parse_args()
     node_zip = args.node_zip
-    with node_zip.open("rb") as source:
-        if hashlib.file_digest(source, "sha256").hexdigest() != NODE_SHA256:
-            parser.error("Node.js ZIP checksum mismatch")
+    try:
+        verify_node_zip(node_zip)
+    except ValueError as error:
+        parser.error(str(error))
     version = importlib.metadata.version("qq-wx-bridge")
     dist = ROOT / "dist"
     work = ROOT / "build"
@@ -142,39 +142,6 @@ def build_release(node_zip, installer, staging, version):
             )
     zip_name = f"{APP_NAME}-v{version}-win-x64"
     return Path(shutil.make_archive(str(staging / zip_name), "zip", staging, APP_NAME))
-
-
-def stage_qq_runtime(node_zip, runtime, tools):
-    runtime.mkdir(parents=True)
-    for name in ("worker.cjs", "host.cjs", "package.json", "package-lock.json"):
-        shutil.copy2(ROOT / "qq_worker" / name, runtime / name)
-    prefix = f"node-v{NODE_VERSION}-win-x64/"
-    with ZipFile(node_zip) as source:
-        for item in source.infolist():
-            if not item.filename.startswith(prefix) or item.is_dir():
-                continue
-            name = item.filename.removeprefix(prefix)
-            if name == "node.exe":
-                dest = runtime / name
-            elif name == "LICENSE":
-                dest = runtime / "LICENSE.node"
-            elif name.startswith("node_modules/npm/"):
-                dest = tools / name
-            else:
-                continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with source.open(item) as data, dest.open("wb") as output:
-                shutil.copyfileobj(data, output)
-    subprocess.run(
-        [
-            str(runtime / "node.exe"),
-            str(tools / "node_modules" / "npm" / "bin" / "npm-cli.js"),
-            "ci", "--omit=dev", "--ignore-scripts", "--no-bin-links", "--no-audit", "--no-fund",
-            "--registry=https://registry.npmjs.org", "--fetch-retries=1", "--fetch-timeout=60000",
-        ],
-        cwd=runtime,
-        check=True,
-    )
 
 
 if __name__ == "__main__":

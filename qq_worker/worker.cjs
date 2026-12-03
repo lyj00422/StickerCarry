@@ -2,7 +2,6 @@
 
 const { mkdir } = require('node:fs/promises');
 const { isAbsolute, join } = require('node:path');
-const { pathToFileURL } = require('node:url');
 const { createInterface } = require('node:readline');
 
 let child;
@@ -19,7 +18,7 @@ async function startHost() {
   loginStatus = { state: 'preparing' };
   await mkdir(dataRoot, { recursive: true });
   process.env.NAPUKETTO_SANDBOX_ROOT = dataRoot;
-  const { resolveQqFiles, ensureQqFiles, launchSelfHost } = await import(pathToFileURL(require.resolve('@napuketto/loader')).href);
+  const { resolveQqFiles, ensureQqFiles, launchSelfHost } = await import('./napuketto/loader/index.mjs');
   let qq;
   try {
     const local = await resolveQqFiles({ dataRoot, autoDownload: false });
@@ -32,12 +31,11 @@ async function startHost() {
   loginStatus = { state: 'starting' };
   const host = await launchSelfHost({
     qq,
-    kernelEntry: require.resolve('@napuketto/kernel'),
+    kernelEntry: join(__dirname, 'napuketto', 'kernel', 'index.mjs'),
     cfgDir: join(dataRoot, 'account'),
     cwd: dataRoot,
     selfHost: true,
     selfHostEntry: join(__dirname, 'host.cjs'),
-    winNodePath: process.execPath,
     diagnostics: false,
     nativeMediaPatch: false,
     extraEnv: { NAPUKETTO_DATA_ROOT: dataRoot },

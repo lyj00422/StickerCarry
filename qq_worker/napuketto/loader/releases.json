@@ -1,0 +1,37 @@
+{
+    "schema": 2,
+    "known": [
+        {
+            "version": "9.9.33-51802",
+            "url": "https://qqdl.gtimg.cn/qqfile/QQNT/9.9.33/release/a0ce07ad/QQ_9.9.33_260730_x64_01.exe",
+            "sha256": "7bcc1ad50c19d14c9aad17778a0359aacd84b4d6c54ef1c71d938e0a6e2f2f5d",
+            "appid": 537376818,
+            "source": "official",
+            "buildDate": "2026-07-30"
+        },
+        {
+            "version": "9.9.33-52230",
+            "url": "https://qqdl.gtimg.cn/qqfile/QQNT/9.9.33/release/497e2f1f/QQ_9.9.33_260813_x64_01.exe",
+            "sha256": "b25c0d3ce9df764074a9118d0ded927e1b2d7ebf60e306112e8df18a040ec492",
+            "appid": 0,
+            "source": "official",
+            "buildDate": "2026-08-13"
+        },
+        {
+            "version": "9.9.36-53644",
+            "url": "https://qqdl.gtimg.cn/qqfile/QQNTV2/9.9.36/release/e8e54bbb/QQ_9.9.36_260924_x64_01.exe",
+            "sha256": "63255c70c7ff523e7eed7d52d9708ed7a77ea346ece6474c65dded406edb3155",
+            "appid": 0,
+            "source": "official",
+            "buildDate": "2026-09-24"
+        },
+        {
+            "version": "9.9.37-54395",
+            "url": "https://qqdl.gtimg.cn/qqfile/QQNTV2/9.9.37/release/a2ca1b61/QQ_9.9.37_261103_x64_01.exe",
+            "sha256": "5cd7c13e36b391f88b2ad272fa870d74f476135b64244844ec0ad7ac7b411b48",
+            "appid": 0,
+            "source": "official",
+            "buildDate": "2026-11-03"
+        }
+    ]
+}
