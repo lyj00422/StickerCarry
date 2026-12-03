@@ -167,8 +167,7 @@ button:active:not(:disabled) { filter: brightness(.94); }
 .direction [data-platform=wechat] { color: #167348; }
 .direction-arrow { color: var(--muted); font-weight: 400; }
 .source { display: grid; align-content: start; gap: .4rem; min-width: 0; }
-.source-actions { display: flex; gap: .375rem; min-width: 0; }
-#export { flex: 1; min-width: 0; font-weight: 600; }
+#export { min-width: 0; font-weight: 600; }
 .icon-button {
   display: inline-grid;
   place-items: center;
@@ -213,7 +212,8 @@ button:active:not(:disabled) { filter: brightness(.94); }
 .folder .folder-icon { flex: none; color: var(--muted); font-size: .9rem; }
 .folder[aria-current=true] { background: var(--tint); color: var(--accent); font-weight: 650; }
 .folder[aria-current=true] .folder-icon { color: inherit; }
-.folder-child { padding-inline-start: 1.35rem; }
+.folder[data-depth="1"] { padding-inline-start: 1.35rem; }
+.folder[data-depth="2"] { padding-inline-start: 2.2rem; }
 .account-status {
   grid-area: accounts;
   display: grid;
@@ -377,6 +377,7 @@ button:active:not(:disabled) { filter: brightness(.94); }
 .favorite-image { display: grid; place-items: center; width: 100%; height: 100%; color: var(--muted); font-size: .75rem; }
 .favorite-image img { width: 100%; height: 100%; max-height: 6.5rem; object-fit: contain; pointer-events: none; }
 #favorites-count { color: var(--muted); }
+#favorites-context-delete { position: fixed; z-index: 5; background: var(--surface); box-shadow: var(--shadow); }
 #favorites-position { width: 3.6rem; min-height: 2rem; padding: .25rem; border: 1px solid var(--line); border-radius: .4rem; font: inherit; }
 .library-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .375rem .625rem; padding: .625rem var(--gutter); }
 .pagination, .import-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .375rem; }

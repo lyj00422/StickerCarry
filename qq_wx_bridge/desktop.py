@@ -4,16 +4,20 @@ import base64
 import io
 import json
 import os
+import re
+import shutil
 import sys
 import threading
 import uuid
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
+from tempfile import mkdtemp
 
 from PIL import Image, ImageOps
 
 from . import media, qq_bridge, qq_source, wechat_source
-from .qq_bridge import QQBridge, import_images
+from .qq_bridge import QQBridge
 from .pipeline import Pipeline
 from .sticker_api import (
     MAX_SOURCE_BYTES,
@@ -32,6 +36,7 @@ _ACTIVE_LOGIN = {
     "authenticating",
     "reconnecting",
 }
+_EXPORT_PLATFORMS = {"qq": "QQ", "wechat": "微信"}
 
 
 class Desktop:
@@ -40,32 +45,34 @@ class Desktop:
         self._args = args
         self._pipeline = Pipeline(Path(args.work_dir).resolve())
         self._settings = self._pipeline.work_dir / "library.json"
-        self._default = Path(args.exports).resolve()
-        self._old_exports = (
-            self._default.with_name("exports") if self._default.name == "导出" else None
-        )
+        exports = Path(args.exports)
+        self._default = exports.parent.resolve() / exports.name
+        self._export_root = None
+        self._export_names = {}
         self._wechat_slot = self._pipeline.work_dir / "wechat-account.json"
-        self._output = self._default
-        self._folders = [self._default]
+        self._folders = []
+        legacy_default = (
+            Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
+            / "QQ-WX-Bridge"
+            / "导出"
+        ).resolve()
         try:
             saved = json.loads(self._settings.read_text(encoding="utf-8"))
-            for item in saved.get("folders", []):
+            legacy = "local_folders" not in saved
+            for item in saved.get("local_folders", saved.get("folders", [])):
                 path = Path(item)
                 if path.is_absolute():
                     path = path.resolve()
+                    if legacy and path in (self._default, legacy_default):
+                        continue
                     if path not in self._folders:
                         self._folders.append(path)
-            output = Path(saved.get("output", str(self._default))).resolve()
-            if output in self._folders and output != self._old_exports:
-                self._output = output
         except (OSError, ValueError, AttributeError, TypeError):
             pass
         self._client = None
         self._login_path = None
         self._client_lock = threading.Lock()
         self._window = None
-        root = self._default.parent
-        self._wx_output = root / "wechat-exports"
         state = (
             Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
             / "QQ-WX-Bridge"
@@ -80,12 +87,47 @@ class Desktop:
         self._qq_bridge = QQBridge(runtime, state)
         self._files = {"wechat": {}, "qq": {}}
         self._favorites = {}
+        self._favorite_previews = {}
         self._lock = threading.Lock()
         self._login_lock = threading.Lock()
         self._scan_lock = threading.Lock()
         self._active = None
+        self._worker = None
+        self._closing = False
         self._status = {"running": False}
         self._stop = threading.Event()
+
+    @contextmanager
+    def _export_session(self):
+        """清理本次运行创建的导出区，保留同名目录中的旧数据。"""
+        try:
+            self._default.mkdir(parents=True)
+            root = self._default
+        except FileExistsError:
+            if self._default.resolve() != self._default or not self._default.is_dir():
+                raise OSError(f"无法创建导出目录：{self._default}") from None
+            root = Path(mkdtemp(prefix="本次导出-", dir=self._default))
+        identity = root.stat()
+        self._export_root = root
+        try:
+            for platform in _EXPORT_PLATFORMS.values():
+                (root / platform).mkdir()
+            yield
+        finally:
+            with self._lock:
+                self._closing = True
+                self._stop.set()
+                worker = self._worker
+            if worker is not None:
+                worker.join()
+            with self._scan_lock:
+                self._export_root = None
+                if (
+                    root.exists()
+                    and root.resolve() == root
+                    and os.path.samestat(identity, root.stat())
+                ):
+                    shutil.rmtree(root)
 
     def _get_client(self):
         """在桌面会话中复用同一个微信核心。"""
@@ -159,17 +201,20 @@ class Desktop:
             state["qr"] = generation
         return state
 
-    def login(self, start=False, known_qr=None):
+    def login(self, start=False, known_qr=None, refresh=False):
         """串行处理微信登录和二维码读取。"""
         with self._login_lock:
-            return self._poll_login(start, known_qr)
+            return self._poll_login(start, known_qr, refresh)
 
-    def _poll_login(self, start, known_qr):
+    def _poll_login(self, start, known_qr, refresh):
         """开始新登录操作，或轮询已有登录。"""
         try:
             client = self._get_client()
             key, attempt = self._load_login(client)
             state = self._login_state(client, attempt)
+            if refresh and state["state"] == "awaiting_scan":
+                cancelled = client._request("DELETE", f"/login-attempts/{attempt}")
+                state = {"state": cancelled["state"]}
             if start and state["state"] not in _ACTIVE_LOGIN | {"succeeded"}:
                 if attempt or not key:
                     key = f"qqwx-desktop-{uuid.uuid4()}"
@@ -207,23 +252,22 @@ class Desktop:
                     ).decode("ascii")
             return state
         except StickerApiError as error:
+            if str(error) == "operation_in_progress":
+                return {"state": "retrying_start"}
             return {"state": "error", "code": str(error)}
         except OSError:
             return {"state": "error", "code": "work_dir_error"}
 
     def _save_folders(self):
-        """持久化已添加的目录和最近导出位置。"""
+        """只持久化用户添加的本地目录。"""
         self._settings.parent.mkdir(parents=True, exist_ok=True)
-        data = {
-            "folders": [str(path) for path in self._folders],
-            "output": str(self._output),
-        }
+        data = {"local_folders": [str(path) for path in self._folders]}
         temp = self._settings.with_suffix(".tmp")
         temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         temp.replace(self._settings)
 
-    def choose_folder(self, as_output=False):
-        """通过原生窗口添加预览路径或选择导出位置。"""
+    def choose_folder(self):
+        """通过原生窗口添加本地图片目录。"""
         import webview
 
         selected = self._window.create_file_dialog(webview.FileDialog.FOLDER)
@@ -231,12 +275,12 @@ class Desktop:
             return {"cancelled": True}
         path = Path(selected[0]).resolve()
         with self._lock:
+            if self._export_root is not None and path.is_relative_to(self._export_root):
+                return {"ok": True, "path": str(path)}
             if path not in self._folders:
                 self._folders.append(path)
-            if as_output:
-                self._output = path
             self._save_folders()
-        return {"ok": True}
+        return {"ok": True, "path": str(path)}
 
     def login_qq(self, start=False, known_qr=None):
         try:
@@ -289,13 +333,13 @@ class Desktop:
         except (OSError, StickerApiError, ValueError) as error:
             return {"ok": False, "error": str(error)}
 
-    def _wechat_export_path(self):
-        client = self._get_client()
-        account = self._wechat_connection(client).get("account")
-        namespace = sha256((account or client.journal_namespace).encode()).hexdigest()[
-            :16
-        ]
-        return self._wx_output / namespace
+    def _export_path(self, platform, account, name):
+        path = self._export_root / _EXPORT_PLATFORMS[platform] / account
+        if path.resolve() != path:
+            raise OSError(f"无法写入导出目录：{path}")
+        with self._lock:
+            self._export_names[path] = name
+        return path
 
     def _qq_account(self):
         session = self._qq_bridge.connection()
@@ -346,12 +390,25 @@ class Desktop:
     def export_wechat(self):
         def run():
             client = self._get_client()
-            return wechat_source.export_saved(
+            session = self._wechat_connection(client)
+            if session["state"] != "succeeded":
+                raise StickerApiError("login_required")
+            username = session.get("account")
+            account = (
+                username
+                if username and re.fullmatch(r"wxid_[a-z0-9_]{1,80}", username)
+                else "微信-" + sha256(
+                    (username or client.journal_namespace).encode()
+                ).hexdigest()[:16]
+            )
+            path = self._export_path("wechat", account, username or account)
+            result = wechat_source.export_saved(
                 client,
-                self._wechat_export_path(),
+                path,
                 should_stop=self._stop.is_set,
                 on_progress=self._progress,
             )
+            return {**result, "folder": str(path)}
 
         return self._start("export_wechat", 0, run)
 
@@ -359,81 +416,47 @@ class Desktop:
         """汇总所有目录，重叠目录的同一路径只显示一次。"""
         if target not in self._files:
             raise ValueError("invalid_target")
-        wx_output = self._wx_output if target == "qq" else None
         with self._scan_lock:
             with self._lock:
-                folders = [
-                    path
-                    for path in self._folders
-                    if target == "wechat"
-                    or path not in (self._default, self._output, self._old_exports)
-                ]
-                output = (
-                    str(self._output)
-                    if target == "wechat"
-                    else str(wx_output or self._wx_output)
-                )
-            if wx_output is not None and wx_output not in folders:
-                folders.insert(0, wx_output)
-            if (
-                target == "wechat"
-                and self._old_exports
-                and self._old_exports.is_dir()
-                and self._old_exports not in folders
-            ):
-                folders.append(self._old_exports)
+                local_folders = list(self._folders)
+                export_names = self._export_names.copy()
+            root = self._export_root
+            sections = {}
+            scan_folders = []
+            if root is not None:
+                sections[root] = {"path": str(root), "name": "导出", "depth": 0, "count": 0}
+                for name in _EXPORT_PLATFORMS.values():
+                    parent = root / name
+                    sections[parent] = {"path": str(parent), "name": name, "depth": 1, "count": 0}
+                    for folder, label in export_names.items():
+                        if folder.parent == parent and folder.is_dir():
+                            sections[folder] = {
+                                "path": str(folder), "name": label, "depth": 2, "count": 0,
+                            }
+                            scan_folders.append((folder, (root, parent, folder)))
+            for folder in local_folders:
+                if root is not None and folder.is_relative_to(root):
+                    continue
+                sections[folder] = {
+                    "path": str(folder), "name": folder.name or str(folder),
+                    "depth": 0, "count": 0,
+                }
+                scan_folders.append((folder, (folder,)))
             files = {}
-            sections = []
-            for folder in folders:
-                count = 0
-                accounts = {}
+            for folder, ancestors in scan_folders:
                 for path in media.scan_images(folder, include_wxgf=target == "qq"):
+                    if root is not None and len(ancestors) == 1 and path.is_relative_to(root):
+                        continue
                     item_id = path.as_uri()
-                    if item_id not in files:
-                        files[item_id] = {"path": path, "folders": []}
-                    files[item_id]["folders"].append(str(folder))
-                    relative = path.relative_to(folder)
-                    if (
-                        target == "wechat"
-                        and folder in (self._default, Path(output))
-                        and len(relative.parts) > 1
-                    ):
-                        account = relative.parts[0]
-                        if account.isascii() and account.isdecimal():
-                            child = folder / account
-                            files[item_id]["folders"].append(str(child))
-                            accounts[child] = accounts.get(child, 0) + 1
-                    count += 1
-                if count:
-                    sections.append(
-                        {
-                            "path": str(folder),
-                            "name": "导出"
-                            if (
-                                target == "wechat"
-                                and folder in (self._default, Path(output))
-                            )
-                            else "旧版导出"
-                            if folder == self._old_exports
-                            else folder.name or str(folder),
-                            "count": count,
-                        }
-                    )
-                    sections.extend(
-                        {
-                            "path": str(path),
-                            "name": f"QQ {path.name}",
-                            "count": total,
-                            "parent": str(folder),
-                        }
-                        for path, total in accounts.items()
-                    )
+                    entry = files.setdefault(item_id, {"path": path, "folders": []})
+                    for ancestor in ancestors:
+                        entry["folders"].append(str(ancestor))
+                        sections[ancestor]["count"] += 1
             with self._lock:
                 self._files[target] = files
             imported = self._imported_paths(target, files)
             return {
-                "output": output,
-                "folders": sections,
+                "folders": list(sections.values()),
                 "items": [
                     {
                         "id": key,
@@ -502,39 +525,68 @@ class Desktop:
             ):
                 return None
         try:
+            client = self._get_client() if platform == "wechat" else None
+            account = client.journal_namespace if client is not None else revision
+            key = (platform, account, identity)
+            with self._lock:
+                if self._favorites.get(platform) is not snapshot:
+                    return None
+                cached = self._favorite_previews.get(key)
+            if cached is not None:
+                return cached
             image = (
-                qq_bridge.favorite_image(revision, identity)
-                if platform == "qq"
-                else wechat_source.favorite_image(self._get_client(), identity)
+                wechat_source.favorite_image(client, identity)
+                if client is not None
+                else qq_bridge.favorite_image(account, identity)
             )
-            return self._thumbnail(io.BytesIO(image)) if image else None
+            if image:
+                preview = self._thumbnail(io.BytesIO(image))
+                with self._lock:
+                    self._favorite_previews[key] = preview
+                return preview
         except (OSError, ValueError, StickerApiError, Image.DecompressionBombError):
             return None
 
-    def reorder_favorites(self, platform, revision, order):
+    def apply_favorite_changes(self, platform, revision, order):
         with self._lock:
             snapshot = self._favorites.get(platform)
         if not snapshot or snapshot[0]["revision"] != revision:
             return {"ok": False, "error": "favorites_changed"}
         saved, identities = snapshot
-        if not saved["canReorder"]:
-            return {"ok": False, "error": "qq_reorder_unavailable"}
         if (
             not isinstance(order, list)
-            or len(order) != len(identities)
             or not all(isinstance(item, str) for item in order)
-            or set(order) != identities
+            or len(set(order)) != len(order)
+            or not set(order).issubset(identities)
         ):
             return {"ok": False, "error": "invalid_favorites_order"}
         original = [item["id"] for item in saved["items"]]
+        retained = set(order)
+        removed = [item for item in original if item not in retained]
+        if removed and not saved["canDelete"]:
+            return {"ok": False, "error": "qq_delete_unavailable"}
+        if order != [item for item in original if item in retained] and not saved["canReorder"]:
+            return {"ok": False, "error": "qq_reorder_unavailable"}
 
         def run():
+            with self._lock:
+                if self._favorites.get(platform) is not snapshot:
+                    raise StickerApiError("favorites_changed")
             if platform == "qq":
                 if self._stop.is_set():
                     return {"ok": False, "status": "cancelled"}
-                confirmed = qq_bridge.reorder_favorites(
-                    self._qq_bridge, revision, original, order
-                )
+                confirmed = saved
+                if removed:
+                    confirmed = qq_bridge.delete_favorites(
+                        self._qq_bridge, revision, original, removed
+                    )
+                observed = [item["id"] for item in confirmed["items"]]
+                if observed != order:
+                    if self._stop.is_set():
+                        return {"ok": False, "status": "cancelled"}
+                    confirmed = qq_bridge.reorder_favorites(
+                        self._qq_bridge, revision, observed, order
+                    )
                 result = {"ok": True, "collection": confirmed}
             else:
                 result = wechat_source.reorder_favorites(
@@ -544,12 +596,13 @@ class Desktop:
                     order,
                     should_stop=self._stop.is_set,
                     on_progress=self._progress,
+                    removed=removed,
                 )
             if "collection" in result:
                 self._remember_favorites(platform, result["collection"])
             return result
 
-        return self._start("reorder_favorites", len(order), run)
+        return self._start("apply_favorite_changes", len(original), run)
 
     def _start(self, kind, total, action):
         """同步占据任务槽位，在后台执行导出或注册。"""
@@ -566,6 +619,8 @@ class Desktop:
                     self._active = None
 
         with self._lock:
+            if self._closing:
+                return {"ok": False, "error": "程序正在关闭"}
             if self._active:
                 return {"ok": False, "error": "已有任务正在运行"}
             self._stop.clear()
@@ -576,39 +631,35 @@ class Desktop:
                 "total": total,
                 "processed": 0,
                 "done": 0,
+                "confirmed_ids": [],
             }
-            threading.Thread(target=run, daemon=True).start()
+            self._worker = threading.Thread(target=run, daemon=True)
+            self._worker.start()
         return {"ok": True}
 
     def _progress(self, index, done, _item):
         """更新桌面窗口的任务进度。"""
         with self._lock:
             self._status.update(processed=index, done=done)
+            if _item.get("confirmed_id") is not None:
+                self._status["confirmed_ids"].append(_item["confirmed_id"])
             if "total" in _item:
                 self._status["total"] = _item["total"]
 
     def export_qq(self):
         """按当前在线 QQ 账号导出到账号子目录。"""
-        args = self._args
-        with self._lock:
-            output = self._output
 
         def run():
             account = self._qq_account()
-            try:
-                result = qq_source.extract_files(
-                    account,
-                    output / account,
-                    ini_path=args.ini,
-                    userdata_path=args.userdata,
-                    should_stop=self._stop.is_set,
-                    on_progress=lambda index, total, *_: self._progress(
-                        index, index, {"total": total}
-                    ),
-                )
-                return {**result, "root": str(output)}
-            except FileNotFoundError as error:
-                raise StickerApiError("qq_export_cache_missing") from error
+            output = self._export_path("qq", account, account)
+            result = qq_bridge.export_favorites(
+                self._qq_bridge,
+                account,
+                output,
+                should_stop=self._stop.is_set,
+                on_progress=self._progress,
+            )
+            return {**result, "folder": str(output)}
 
         return self._start("export", 0, run)
 
@@ -621,15 +672,19 @@ class Desktop:
                 return {"ok": False, "error": "请重新选择表情"}
             paths = [files[key]["path"] for key in keys]
 
+        def progress(index, done, item):
+            if item["ok"]:
+                item = {**item, "confirmed_id": keys[index - 1]}
+            self._progress(index, done, item)
+
         if target == "qq":
             return self._start(
                 "register_qq",
                 len(paths),
-                lambda: import_images(
-                    self._qq_bridge,
+                lambda: self._qq_bridge.import_images(
                     paths,
                     should_stop=self._stop.is_set,
-                    on_progress=self._progress,
+                    on_progress=progress,
                     history=self._qq_history(),
                 ),
             )
@@ -637,7 +692,7 @@ class Desktop:
         def run():
             client = self._get_client()
             if client._request("GET", "").get("authenticated") is not True:
-                return {"ok": False, "status": "login_required"}
+                return {"ok": False, "error": "wechat_login_required"}
             entries = []
             for path in paths:
                 if self._stop.is_set():
@@ -648,7 +703,7 @@ class Desktop:
             return self._pipeline.register_api(
                 client,
                 entries=entries,
-                on_progress=self._progress,
+                on_progress=progress,
                 should_stop=self._stop.is_set,
             )
 
@@ -657,7 +712,7 @@ class Desktop:
     def task(self):
         """返回后台任务状态。"""
         with self._lock:
-            return dict(self._status)
+            return {**self._status, "confirmed_ids": list(self._status.get("confirmed_ids", ()))}
 
     def stop(self):
         """停止提交后续表情。"""
@@ -686,19 +741,20 @@ def launch(args):
                 return 1
             import webview
 
-            api._window = webview.create_window(
-                "QQ & WX · 表情互传",
-                html=_desktop_html(),
-                js_api=api,
-                width=1100,
-                height=740,
-                min_size=(800, 540),
-                background_color="#fafafb",
-            )
-            api._window.events.closed += api.stop
-            webview.start(
-                gui="edgechromium", icon=str(Path(__file__).with_name("app-icon.ico"))
-            )
+            with api._export_session():
+                api._window = webview.create_window(
+                    "QQ & WX · 表情互传",
+                    html=_desktop_html(),
+                    js_api=api,
+                    width=1100,
+                    height=740,
+                    min_size=(800, 540),
+                    background_color="#fafafb",
+                )
+                api._window.events.closed += api.stop
+                webview.start(
+                    gui="edgechromium", icon=str(Path(__file__).with_name("app-icon.ico"))
+                )
     except StickerApiError:
         print("桌面应用已运行")
         return 1

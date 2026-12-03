@@ -54,13 +54,7 @@
       </div>
 
       <section class="source" aria-label="收藏来源">
-        <div class="source-actions">
-          <button id="export" type="button" aria-describedby="output">读取 QQ 收藏</button>
-          <button id="output-picker" class="icon-button" type="button" aria-label="更改原图目录" aria-describedby="output" title="更改原图目录">
-            <span class="folder-icon" aria-hidden="true"></span>
-          </button>
-        </div>
-        <span id="output" class="sr-only"></span>
+        <button id="export" type="button">导出 QQ 收藏</button>
       </section>
 
       <nav class="folder-section" aria-labelledby="folders-title">
@@ -75,7 +69,7 @@
 
     <section id="library" aria-labelledby="folder-title">
       <header class="library-toolbar">
-        <h1 id="folder-title" class="ellipsis" tabindex="-1">全部表情</h1>
+        <h1 id="folder-title" class="ellipsis" tabindex="-1">选择文件夹</h1>
         <button id="qq-account" class="quiet account-chip" type="button">QQ 未连接</button>
         <button id="manage-favorites" type="button">管理微信收藏</button>
         <div class="library-tools">
@@ -99,6 +93,7 @@
       <div id="favorites-wrap" tabindex="0" role="region" aria-label="收藏顺序" hidden>
         <ol id="favorites-grid"></ol>
         <p id="favorites-empty" class="empty-state" hidden>暂无收藏表情</p>
+        <button id="favorites-context-delete" type="button" hidden>删除所选</button>
       </div>
       <footer class="library-footer">
         <div class="task-status">
@@ -125,8 +120,9 @@
             <label for="favorites-position">移到第</label>
             <input id="favorites-position" type="number" min="1" aria-label="目标位置">
             <button id="favorites-move" type="button">移动</button>
-            <button id="favorites-reset" class="quiet" type="button">撤销排序</button>
-            <button id="favorites-apply" class="primary" type="button">应用顺序</button>
+            <button id="favorites-delete" type="button" class="quiet">删除所选</button>
+            <button id="favorites-reset" class="quiet" type="button">撤销修改</button>
+            <button id="favorites-apply" class="primary" type="button">应用修改</button>
           </div>
         </div>
       </footer>

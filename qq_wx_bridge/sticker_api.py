@@ -233,6 +233,8 @@ class _StickerOperations:
                 checkpoint(upload_released=True)
             except StickerApiError as exc:
                 record["cleanup_error"] = str(exc)
+            except OSError:
+                record["cleanup_error"] = "work_dir_error"
         return record
 
 
@@ -293,6 +295,9 @@ class EmbeddedStickerApi(_StickerOperations):
             if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,100}", reason):
                 raise StickerApiError(f"http_503:{stage}:{reason}")
             raise StickerApiError(f"http_503:{stage}")
+        if status == 409 and method == "POST" and route == "/login-attempts":
+            if json.loads(data).get("error", {}).get("code") == "operation_in_progress":
+                raise StickerApiError("operation_in_progress")
         if not 200 <= status < 300:
             raise StickerApiError(f"http_{status}")
         if max_bytes is not None:

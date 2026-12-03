@@ -1,3 +1,5 @@
+import io
+import json
 import tempfile
 import time
 import unittest
@@ -6,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from qq_wx_bridge import qq_bridge, qq_source, wechat_source
+from qq_wx_bridge import qq_bridge, wechat_source
 from qq_wx_bridge.cli import build_parser
 from qq_wx_bridge.desktop import Desktop
 from qq_wx_bridge.sticker_api import StickerApiError, _StickerOperations
@@ -43,6 +45,12 @@ class WeChat(_StickerOperations):
             self.revision += 1
             self.moves.append((item, anchor))
             return {"id": "move"}
+        if method == "DELETE":
+            assert params["if_match"] == f'"{self.revision}"'
+            assert params["key"]
+            self.order.remove(route.rsplit("/", 1)[1])
+            self.revision += 1
+            return {"id": "delete"}
         raise AssertionError(route)
 
 
@@ -67,7 +75,77 @@ class QQ:
 
 
 class FavoriteTests(unittest.TestCase):
-    def test_qq_switch_exports_separate_accounts_under_one_library_folder(self):
+    def test_favorites_preview_is_reused_after_collection_refresh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            desktop = Desktop(build_parser().parse_args(["desktop", "--work-dir", directory]))
+            client = Mock(journal_namespace="wechat-account")
+            desktop._client = client
+            for platform, downloader in (("qq", "qq_bridge"), ("wechat", "wechat_source")):
+                with self.subTest(platform=platform):
+                    with patch(f"qq_wx_bridge.desktop.{downloader}.favorite_image", return_value=b"image") as fetch, patch.object(
+                        desktop, "_thumbnail", return_value="data:image/webp;base64,AA"
+                    ):
+                        desktop._remember_favorites(platform, {"revision": "one", "items": [{"id": "a"}]})
+                        first = desktop.favorite_thumbnail(platform, "a", "one")
+                        revision = "one" if platform == "qq" else "two"
+                        desktop._remember_favorites(platform, {"revision": revision, "items": [{"id": "a"}]})
+                        self.assertEqual(desktop.favorite_thumbnail(platform, "a", revision), first)
+                        fetch.assert_called_once()
+
+    def test_batch_edit_checks_revision_and_confirms_removal(self):
+        wechat = WeChat()
+        def apply(revision):
+            return wechat_source.reorder_favorites(
+                wechat, revision, list("abcd"), list("da"),
+                should_stop=lambda: False, on_progress=lambda *_: None, removed=["b", "c"],
+            )
+        with self.assertRaisesRegex(StickerApiError, "favorites_changed"):
+            apply("stale")
+        self.assertEqual(wechat.order, list("abcd"))
+        result = apply("0")
+        self.assertEqual([item["id"] for item in result["collection"]["items"]], list("da"))
+        self.assertEqual(wechat.revision, 3)
+
+        qq = Mock()
+        qq.request.side_effect = [
+            {"ok": True},
+            {"account": "123", "items": [{"emojiId": key} for key in "abc"]},
+            {"account": "123", "items": [{"emojiId": "a"}]},
+        ]
+        collection = qq_bridge.delete_favorites(qq, "123", list("abc"), list("bc"), (0, 0))
+        self.assertEqual(collection["items"], [{"id": "a"}])
+        qq.request.assert_any_call(
+            "delete", {"account": "123", "original": list("abc"), "ids": list("bc")}, timeout=60
+        )
+        self.assertEqual([call.args[0] for call in qq.request.call_args_list], ["delete", "list", "list"])
+
+    def test_import_requires_only_the_destination_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            desktop = Desktop(build_parser().parse_args(["desktop", "--work-dir", directory]))
+            path = Path(directory, "sticker.png").resolve()
+            Image.new("RGB", (12, 12)).save(path)
+            client = Mock()
+            desktop._client = client
+            desktop._qq_bridge = Mock()
+            desktop._pipeline.register_api = Mock(return_value={"ok": True})
+            desktop._qq_bridge.import_images.return_value = {"ok": True}
+            for target, error in (("qq", "qq_login_required"), ("wechat", "wechat_login_required")):
+                desktop._files[target]["x"] = {"path": path}
+                client._request.return_value = {"authenticated": False}
+                desktop._qq_bridge.connection.return_value = {"state": "idle"}
+                self.assertTrue(desktop.register(["x"], target)["ok"])
+                deadline = time.monotonic() + 3
+                while desktop.task()["running"] and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(desktop.task()["result"]["error"], error)
+            client._request.return_value = {"authenticated": True}
+            self.assertTrue(desktop.register(["x"], "wechat")["ok"])
+            deadline = time.monotonic() + 3
+            while desktop.task()["running"] and time.monotonic() < deadline:
+                time.sleep(0.01)
+            desktop._pipeline.register_api.assert_called_once()
+
+    def test_qq_switch_exports_separate_accounts_without_desktop_cache(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             output = root / "导出"
@@ -85,26 +163,114 @@ class FavoriteTests(unittest.TestCase):
             desktop = Desktop(args)
             bridge = Mock()
             desktop._qq_bridge = bridge
-            for account, color in (("123456789", "red"), ("987654321", "blue")):
-                source = qq_source.emoji_dir(root / "qq", account)
-                source.mkdir(parents=True)
-                Image.new("RGB", (12, 12), color).save(source / "same.png")
-                bridge.connection.return_value = {
-                    "state": "succeeded",
-                    "account": account,
-                }
-                self.assertTrue(desktop.export_qq()["ok"])
-                deadline = time.monotonic() + 5
-                while desktop.task()["running"] and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                self.assertEqual(desktop.task()["result"]["copied"], 1)
-                self.assertTrue((output / account / "same.png").is_file())
-                self.assertTrue(desktop.logout("qq")["ok"])
-            library = desktop.library("wechat")
-            self.assertEqual([item["count"] for item in library["folders"]], [2, 1, 1])
-            self.assertEqual(
-                {item["parent"] for item in library["folders"][1:]}, {str(output)}
+            with desktop._export_session(), patch.object(qq_bridge, "favorite_image") as fetch:
+                self.assertTrue(output.is_dir())
+                for account, color in (("123456789", "red"), ("987654321", "blue")):
+                    image = io.BytesIO()
+                    Image.new("RGB", (12, 12), color).save(image, "PNG")
+                    fetch.return_value = image.getvalue()
+                    bridge.connection.return_value = {
+                        "state": "succeeded",
+                        "account": account,
+                    }
+                    bridge.request.return_value = {
+                        "account": account, "items": [{"emojiId": "same"}],
+                    }
+                    self.assertTrue(desktop.export_qq()["ok"])
+                    desktop._worker.join(timeout=5)
+                    result = desktop.task()["result"]
+                    self.assertEqual(result["copied"], 1)
+                    account_folder = output / "QQ" / account
+                    self.assertEqual(Path(result["folder"]), account_folder)
+                    self.assertEqual(Path(result["paths"][0]).read_bytes(), image.getvalue())
+                    fetch.assert_called_with(account, "same")
+                    fetch.reset_mock()
+                    self.assertTrue(desktop.export_qq()["ok"])
+                    desktop._worker.join(timeout=5)
+                    self.assertEqual(desktop.task()["result"]["reused"], 1)
+                    fetch.assert_not_called()
+                    self.assertTrue(desktop.logout("qq")["ok"])
+
+                client = Mock()
+                client._request.side_effect = lambda method, route: (
+                    {"items": []} if route else {"authenticated": True, "ownUsername": "wxid_example"}
+                )
+                desktop._client = client
+                self.assertTrue(desktop.export_wechat()["ok"])
+                desktop._worker.join(timeout=5)
+                self.assertTrue((output / "微信" / "wxid_example").is_dir())
+                for target in ("wechat", "qq"):
+                    library = desktop.library(target)
+                    self.assertEqual(
+                        [(item["name"], item["depth"], item["count"]) for item in library["folders"]],
+                        [
+                            ("导出", 0, 2), ("QQ", 1, 2), ("123456789", 2, 1),
+                            ("987654321", 2, 1), ("微信", 1, 0), ("wxid_example", 2, 0),
+                        ],
+                    )
+            self.assertFalse(output.exists())
+
+    def test_qq_export_retries_only_missing_images(self):
+        bridge = Mock()
+        bridge.request.return_value = {
+            "account": "12345", "items": [{"emojiId": "first"}, {"emojiId": "second"}],
+        }
+        image = io.BytesIO()
+        Image.new("RGB", (12, 12)).save(image, "PNG")
+        data = image.getvalue()
+        options = {"should_stop": lambda: False, "on_progress": Mock()}
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            with patch.object(qq_bridge, "favorite_image", side_effect=[data, OSError()]):
+                result = qq_bridge.export_favorites(bridge, "12345", output, **options)
+            self.assertEqual(result["copied"], 1)
+            self.assertEqual(result["failed"], [
+                {"index": 2, "error": "qq_export_image_unavailable"},
+            ])
+            with patch.object(qq_bridge, "favorite_image", return_value=data) as fetch:
+                result = qq_bridge.export_favorites(bridge, "12345", output, **options)
+                fetch.assert_called_once_with("12345", "second")
+            self.assertEqual((result["copied"], result["reused"], result["failed"]), (1, 1, []))
+
+    def test_library_keeps_user_folders_and_preserves_existing_exports(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            output = root / "导出"
+            old = root / "exports"
+            local = root / "日常"
+            work = root / "work"
+            for folder in (output, old, local, work):
+                folder.mkdir()
+            for folder in (output, old, local):
+                Image.new("RGB", (12, 12)).save(folder / "same.png")
+            settings = work / "library.json"
+            settings.write_text(
+                json.dumps({"folders": [str(output)], "output": str(output)}),
+                encoding="utf-8",
             )
+            args = build_parser().parse_args([
+                "desktop", "--work-dir", str(work), "--exports", str(output),
+            ])
+            desktop = Desktop(args)
+            with desktop._export_session():
+                session = desktop._export_root
+                self.assertEqual(session.parent, output)
+                self.assertEqual(desktop.library()["items"], [])
+                desktop._window = Mock()
+                desktop._window.create_file_dialog.return_value = [str(local)]
+                self.assertEqual(desktop.choose_folder()["path"], str(local))
+                desktop._window.create_file_dialog.return_value = [str(session / "QQ")]
+                desktop.choose_folder()
+                self.assertEqual(
+                    json.loads(settings.read_text(encoding="utf-8")), {"local_folders": [str(local)]}
+                )
+            self.assertFalse(session.exists())
+            self.assertTrue((output / "same.png").is_file())
+            self.assertTrue((old / "same.png").is_file())
+            reopened = Desktop(args)
+            with reopened._export_session():
+                items = reopened.library()["items"]
+                self.assertEqual([item["folders"] for item in items], [[str(local)]])
 
     def test_wechat_logout_opens_a_new_profile_slot_across_restarts(self):
         with tempfile.TemporaryDirectory() as temp:

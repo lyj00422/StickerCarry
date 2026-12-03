@@ -24,7 +24,10 @@ pub fn router(core: Arc<Core>) -> Router {
     Router::new()
         .route("/v1/accounts/{a}", get(account))
         .route("/v1/accounts/{a}/login-attempts", post(login))
-        .route("/v1/accounts/{a}/login-attempts/{id}", get(operation))
+        .route(
+            "/v1/accounts/{a}/login-attempts/{id}",
+            get(operation).delete(cancel_login),
+        )
         .route("/v1/accounts/{a}/login-attempts/{id}/qr", get(qr))
         .route("/v1/accounts/{a}/auth/logout-local", post(local_logout))
         .layer(DefaultBodyLimit::max(128 * 1024))
@@ -436,6 +439,20 @@ async fn operation(
     Path((a, id)): Path<(String, String)>,
 ) -> ApiResult<Json<wechat_store::Operation>> {
     Ok(Json(app.core.store.operation(&a, &id)?))
+}
+
+async fn cancel_login(
+    State(app): State<App>,
+    Path((a, id)): Path<(String, String)>,
+) -> ApiResult<Json<wechat_store::Operation>> {
+    let operation = app.core.store.operation(&a, &id)?;
+    if operation.kind != "login" {
+        return Err(ApiError(StatusCode::NOT_FOUND, "operation_not_found"));
+    }
+    if operation.state == "awaiting_scan" {
+        return Ok(Json(app.core.cancel_operation(&a, &id)?));
+    }
+    Ok(Json(operation))
 }
 
 async fn qr(

@@ -44,32 +44,44 @@ def favorite_list(client, *, refresh=False):
         ],
         "revision": saved["revision"],
         "canReorder": True,
+        "canDelete": True,
     }
 
 
 def favorite_image(client, sticker_id):
-    asset = client._request("GET", f"/custom-stickers/{sticker_id}").get("original")
-    if not asset or asset.get("state") != "available":
-        job = client._request(
-            "POST",
-            "/sticker-downloads",
-            payload={"stickerId": sticker_id},
-            key=f"qqwx-preview-{uuid.uuid4()}",
-        )
-        client._wait_job(f"/jobs/{client._id(job)}", lambda: False)
-        asset = client._request("GET", f"/custom-stickers/{sticker_id}").get("original")
-    if asset and asset.get("state") == "available":
-        return client._request(
-            "GET", f"/media/{client._id(asset)}/content", max_bytes=MAX_SOURCE_BYTES
-        )
-    return None
+    return client._request(
+        "GET", f"/custom-stickers/{sticker_id}/preview", max_bytes=MAX_SOURCE_BYTES
+    )
 
 
-def reorder_favorites(client, revision, original, order, *, should_stop, on_progress):
-    saved = favorite_list(client, refresh=True)
+def reorder_favorites(
+    client, revision, original, order, *, should_stop, on_progress, removed=()
+):
+    if client._request("GET", "").get("authenticated") is not True:
+        raise StickerApiError("wechat_login_required")
+    saved = favorite_list(client)
     current = [item["id"] for item in saved["items"]]
     if saved["revision"] != revision or current != original:
         raise StickerApiError("favorites_changed")
+    total = len(removed) + len(order)
+    for index, identity in enumerate(removed, 1):
+        if should_stop():
+            return {"ok": False, "status": "cancelled", "collection": saved}
+        job = client._request(
+            "DELETE",
+            f"/custom-stickers/{identity}",
+            key=f"qqwx-delete-{uuid.uuid4()}",
+            if_match=f'"{saved["revision"]}"',
+        )
+        completed = client._wait_job(f"/jobs/{client._id(job)}", lambda: False)
+        saved = favorite_list(client)
+        current.remove(identity)
+        if (
+            saved["revision"] != completed.get("result", {}).get("revision")
+            or [item["id"] for item in saved["items"]] != current
+        ):
+            raise StickerApiError("favorites_changed")
+        on_progress(index, index, {"total": total})
     for index, identity in enumerate(order):
         if should_stop():
             return {"ok": False, "status": "cancelled", "collection": saved}
@@ -90,7 +102,8 @@ def reorder_favorites(client, revision, original, order, *, should_stop, on_prog
                 or [item["id"] for item in saved["items"]] != current
             ):
                 raise StickerApiError("favorites_changed")
-        on_progress(index + 1, index + 1, {})
+        position = len(removed) + index + 1
+        on_progress(position, position, {"total": total})
     return {"ok": True, "collection": saved}
 
 

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,7 +9,7 @@ from PIL import Image
 
 from qq_wx_bridge.cli import build_parser
 from qq_wx_bridge.desktop import Desktop
-from qq_wx_bridge.qq_bridge import import_images
+from qq_wx_bridge.qq_bridge import QQBridge, import_images
 from qq_wx_bridge.sticker_api import StickerApiError, _StickerOperations
 from qq_wx_bridge.wechat_source import export_saved
 
@@ -80,6 +81,41 @@ class FakeWechatRegistration(_StickerOperations):
 
 
 class TransferTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing")
+    def test_qq_import_continues_when_qq_holds_staged_images_open(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root).resolve()
+            paths = [directory / "first.gif", directory / "second.gif"]
+            originals = [sample(paths[0])]
+            Image.new("RGB", (12, 12), "green").save(paths[1])
+            originals.append(paths[1].read_bytes())
+            bridge = QQBridge(directory, directory)
+            fake = FakeQQ()
+            held = {}
+
+            def request(method, params=None, **options):
+                if method == "add":
+                    staged = Path(params["path"])
+                    held[staged] = staged.open("rb")
+                return fake.request(method, params, **options)
+
+            bridge.request = request
+            try:
+                result = bridge.import_images(
+                    paths, should_stop=lambda: False, on_progress=lambda *_: None,
+                    history=directory / "history", delays=(0,),
+                )
+                self.assertEqual(result["done"], 2)
+                self.assertEqual(len(held), 2)
+                self.assertTrue(all(path.is_file() for path in held))
+                self.assertEqual(fake.writes, originals)
+            finally:
+                for file in held.values():
+                    file.close()
+                bridge.close()
+            self.assertFalse(any(path.exists() for path in held))
+            self.assertEqual([path.read_bytes() for path in paths], originals)
+
     def test_wechat_originals_keep_png_alpha_and_gif_frames(self):
         with tempfile.TemporaryDirectory() as root:
             directory = Path(root)
@@ -149,6 +185,35 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(len(client.writes), 1)
             self.assertEqual(result["results"][0]["error"], "qq_add_unconfirmed")
             self.assertFalse(history.exists())
+
+    def test_retry_skips_previous_confirmations_even_after_partial_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root).resolve()
+            paths = [directory / "first.png", directory / "second.png"]
+            first = sample(paths[0])
+            Image.new("RGB", (12, 12), "green").save(paths[1])
+            second = paths[1].read_bytes()
+            client = FakeQQ()
+            request = client.request
+
+            def fail_on_second(method, params=None, **options):
+                if method == "add" and Path(params["path"]).read_bytes() == second:
+                    raise StickerApiError("qq_timeout")
+                return request(method, params, **options)
+
+            client.request = fail_on_second
+            options = dict(history=directory / "history", delays=(0,),
+                           should_stop=lambda: False, on_progress=lambda *_: None)
+            result = import_images(client, paths, **options)
+            self.assertEqual((result["status"], result["done"]), ("paused", 1))
+            self.assertTrue((options["history"] / hashlib.sha256(first).hexdigest()).is_file())
+            self.assertFalse((options["history"] / hashlib.sha256(second).hexdigest()).exists())
+
+            reopened = FakeQQ()
+            result = import_images(reopened, paths, **options)
+            self.assertEqual(result["done"], 2)
+            self.assertEqual(result["results"][0]["status"], "already_exists")
+            self.assertEqual(reopened.writes, [second])
 
     def test_qq_history_follows_bytes_across_sessions_and_is_scoped_to_account(self):
         with tempfile.TemporaryDirectory() as root:

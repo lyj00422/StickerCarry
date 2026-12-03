@@ -13,7 +13,7 @@ except ImportError:
 BRIDGE = """
 const stickers = ['☕', '🍓', '😎', '🪴', '🌙', '🎈', '🐧', '✨', '🎧', '🦊', '🥐', '😊'];
 const mock = window.mock = {
-  calls: [], imported: new Set([2, 5]),
+  calls: [], previews: [], imported: new Set([2, 5]),
   sessions: { wechat: { state: 'reconnecting' }, qq: { state: 'idle' } },
 };
 window.pywebview = { api: {
@@ -26,42 +26,55 @@ window.pywebview = { api: {
     return { ok: true };
   },
   library: async platform => ({
-    output: 'D:/Demo/Stickers',
     folders: [
-      { path: 'daily', name: '日常收藏', count: 12 },
       { path: 'exports', name: '导出', count: 12 },
-      { path: 'exports/123456789', name: 'QQ 123456789', count: 6, parent: 'exports' },
-      { path: 'exports/987654321', name: 'QQ 987654321', count: 6, parent: 'exports' },
+      { path: 'exports/QQ', name: 'QQ', count: 12, depth: 1 },
+      { path: 'exports/QQ/123456789', name: '123456789', count: 6, depth: 2 },
+      { path: 'exports/QQ/987654321', name: '987654321', count: 6, depth: 2 },
+      { path: 'exports/wechat', name: '微信', count: 0, depth: 1 },
+      { path: 'daily', name: '日常收藏', count: 12 },
     ],
     items: Array.from({ length: 58 }, (_, id) => ({
       id, name: `表情 ${String(id + 1).padStart(2, '0')}.png`,
-      folders: id < 12 ? ['daily', 'exports', id < 6 ? 'exports/123456789' : 'exports/987654321'] : [],
+      folders: id < 12 ? ['daily', 'exports', 'exports/QQ',
+        id < 6 ? 'exports/QQ/123456789' : 'exports/QQ/987654321'] : [],
       imported: platform === 'wechat' && mock.imported.has(id),
     })),
   }),
   thumbnail: async id => 'data:image/svg+xml,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" width="84" height="78"><text x="42" y="54" text-anchor="middle" font-size="46" font-family="Segoe UI Emoji">' + stickers[id % stickers.length] + '</text></svg>'),
-  choose_folder: async output => {
-    mock.calls.push(['choose_folder', output]);
-    return { ok: true };
+  choose_folder: async () => {
+    mock.calls.push(['choose_folder']);
+    return { ok: true, path: 'daily' };
   },
   export_qq: async (...args) => {
     mock.calls.push(['export_qq', ...args]);
-    mock.task = { running: false, result: { copied: 12, reused: 0, skipped: 0, failed: [], root: 'exports' } };
+    mock.task = { running: false, result: { copied: 6, reused: 0, failed: [], folder: 'exports/QQ/123456789' } };
+    return { ok: true };
+  },
+  export_wechat: async () => {
+    mock.calls.push(['export_wechat']);
+    mock.task = { running: false, result: { exported: 0, total: 0, skipped: [], folder: 'exports/wechat' } };
     return { ok: true };
   },
   favorites: async platform => ({ ok: true, collection: {
-    revision: platform, canReorder: true, items: [0, 1, 2].map(id => ({ id: String(id) })),
+    revision: platform, canReorder: true, canDelete: true, items: (mock.favoriteIds || [0, 1, 2]).map(id => ({ id: String(id) })),
   } }),
-  favorite_thumbnail: async (platform, id) => pywebview.api.thumbnail(Number(id)),
-  reorder_favorites: async (platform, revision, order) => {
-    mock.calls.push(['reorder', platform, order]);
+  favorite_thumbnail: async (platform, id) => {
+    mock.previews.push([platform, id]);
+    return pywebview.api.thumbnail(Number(id));
+  },
+  apply_favorite_changes: async (platform, revision, order) => {
+    mock.calls.push(['favorites', platform, order]);
     mock.task = { running: false, result: { ok: true, collection: {
-      revision, canReorder: true, items: order.map(id => ({ id })),
+      revision, canReorder: true, canDelete: true, items: order.map(id => ({ id })),
     } } };
     return { ok: true };
   },
   register: async (ids, platform) => {
+    if (mock.sessions[platform].state !== 'succeeded') {
+      return { ok: false, error: platform + '_login_required' };
+    }
     mock.calls.push(['register', ids, platform]);
     mock.imported.add(ids[0]);
     mock.task = { running: false, total: ids.length, result: {
@@ -107,9 +120,67 @@ class DesktopUiTests(unittest.TestCase):
         self.page.locator(route).click()
         expect(self.page.locator("#workspace")).to_be_visible()
 
+    def test_qq_refresh_hides_old_code_until_new_code_arrives(self):
+        self.enter("#to-qq")
+        page = self.page
+        page.evaluate("""() => {
+            mock.sessions.qq = {
+                state: 'awaiting_scan', qr: 'first', image: 'data:image/png;base64,AA'
+            };
+            let starts = 0;
+            pywebview.api.login_qq = async start => {
+                if (start && ++starts === 2) {
+                    await new Promise(resolve => { mock.finishRefresh = resolve; });
+                }
+                return mock.sessions.qq;
+            };
+        }""")
+        page.locator("#qq-connect").click()
+        expect(page.locator(".qr-frame")).to_be_visible()
+        page.get_by_role("button", name="刷新二维码").click(timeout=3000)
+        expect(page.locator(".qr-frame")).to_be_hidden()
+        expect(page.locator("#qr")).not_to_have_attribute("src", "data:image/png;base64,AA")
+        page.evaluate("""() => {
+            mock.sessions.qq = {
+                state: 'awaiting_scan', qr: 'second', image: 'data:image/png;base64,AQ'
+            };
+            mock.finishRefresh();
+        }""")
+        expect(page.locator(".qr-frame")).to_be_visible()
+        expect(page.locator("#qr")).to_have_attribute("src", "data:image/png;base64,AQ")
+        self.assertEqual(self.errors, [])
+
+    def test_partial_import_removes_confirmed_items_from_pending_selection(self):
+        self.enter("#to-qq")
+        page = self.page
+        page.get_by_role("button", name="全部表情", exact=True).click()
+        page.evaluate("""() => {
+            pywebview.api.register = async (ids, platform) => {
+                mock.calls.push(['register', ids, platform]);
+                mock.task = {
+                    running: false, total: ids.length, done: 1, confirmed_ids: [ids[0]],
+                    result: {ok: false, status: 'error', error: 'qq_staging_cleanup_failed'},
+                };
+                return { ok: true };
+            };
+        }""")
+        page.get_by_role("button", name="待导入", exact=True).click()
+        for name in ("表情 01.png", "表情 02.png"):
+            page.get_by_role("button", name=name, exact=True).click()
+        page.locator("#register").click()
+        expect(page.locator("#message")).to_contain_text("已确认 1 / 2 张")
+        expect(page.get_by_role("button", name="表情 01.png", exact=True)).to_have_count(0)
+        expect(page.get_by_role("button", name="表情 02.png", pressed=True)).to_be_visible()
+        page.locator("#register").click()
+        expect(page.locator("#message")).to_contain_text("已确认 1 / 1 张")
+        self.assertEqual(page.evaluate("mock.calls"), [
+            ["register", [0, 1], "qq"], ["register", [1], "qq"],
+        ])
+
     def test_browse_and_import_with_feedback(self):
         self.enter("#wechat")
         page = self.page
+        page.get_by_role("button", name="全部表情", exact=True).click()
         expect(page.locator(".card")).to_have_count(54)
         expect(page.locator(".preview img").first).to_be_visible()
         page.locator("#next").click()
@@ -127,9 +198,9 @@ class DesktopUiTests(unittest.TestCase):
         page.locator("#select-folder").click()
         expect(page.locator("#selection")).to_have_text("已选 10 张")
         page.locator("#register").click()
-        expect(page.locator("#login-status")).to_contain_text("恢复")
-        expect(page.locator(".qr-frame")).to_be_hidden()
+        expect(page.locator("#message")).to_contain_text("请先登录目标微信")
         page.evaluate("mock.sessions.wechat = { state: 'succeeded' }")
+        page.locator("#register").click()
         expect(page.locator("#message")).to_contain_text("媒体任务队列已满")
         expect(page.locator("#selection")).to_have_text("已选 9 张")
         page.locator("#errors summary").click()
@@ -150,16 +221,27 @@ class DesktopUiTests(unittest.TestCase):
             page.locator("#welcome").evaluate("el => getComputedStyle(el).backgroundColor"),
             page.locator("#workspace").evaluate("el => getComputedStyle(el).backgroundColor"),
         )
-        page.locator("#output-picker").click()
+        expect(page.locator("#folders [aria-current=true]")).to_have_count(0)
+        expect(page.locator("#folder-title")).to_have_text("选择文件夹")
+        expect(page.locator("#register-all")).to_be_disabled()
+        expect(page.locator("#folders button")).to_have_text(
+            ["全部表情", "导出", "QQ", "123456789", "987654321", "微信", "日常收藏"]
+        )
         page.locator("#add").click()
+        expect(page.locator("#folder-title")).to_have_text("日常收藏")
         page.evaluate("mock.sessions.qq = { state: 'succeeded', account: '123456789' }")
         page.locator("#export").click()
-        expect(page.locator("#message")).to_contain_text("12 张")
+        expect(page.locator("#message")).to_contain_text("6 张")
+        expect(page.locator("#folder-title")).to_have_text("123456789")
+        expect(page.locator(".card")).to_have_count(6)
+        page.get_by_role("button", name="导出", exact=True).click()
         expect(page.locator("#folder-title")).to_have_text("导出")
         expect(page.locator(".card")).to_have_count(12)
-        page.get_by_role("button", name="QQ 987654321", exact=True).click()
+        account = page.get_by_role("button", name="987654321", exact=True)
+        expect(account).to_have_attribute("data-depth", "2")
+        account.click()
         expect(page.locator(".card")).to_have_count(6)
-        self.assertEqual(page.evaluate("mock.calls"), [["choose_folder", True], ["choose_folder", False], ["export_qq"]])
+        self.assertEqual(page.evaluate("mock.calls"), [["choose_folder"], ["export_qq"]])
 
         for size in ({"width": 800, "height": 540}, {"width": 390, "height": 844}):
             page.set_viewport_size(size)
@@ -175,18 +257,32 @@ class DesktopUiTests(unittest.TestCase):
         expect(page.locator("#manage-favorites")).to_have_text("管理 QQ 收藏")
         expect(direction).to_have_text("WX → QQ")
         expect(direction).to_be_focused()
-        expect(page.locator(".card")).to_have_count(54)
+        expect(page.locator("#folders [aria-current=true]")).to_have_count(0)
+        expect(page.locator(".card")).to_have_count(0)
+        page.evaluate("mock.sessions.wechat = { state: 'succeeded' }")
+        page.locator("#export").click()
+        expect(page.locator("#folder-title")).to_have_text("微信")
+        expect(page.locator("#message")).to_contain_text("已导出 0 / 0 张")
+        page.get_by_role("button", name="全部表情", exact=True).click()
         expect(page.locator(".card.imported")).to_have_count(0)
         direction.get_by_text("WX", exact=True).click()
         expect(direction).to_have_text("QQ → WX")
+        expect(page.locator("#folders [aria-current=true]")).to_have_count(0)
+        expect(page.locator(".card")).to_have_count(0)
+        page.get_by_role("button", name="全部表情", exact=True).click()
         expect(page.locator(".card.imported")).to_have_count(2)
         expect(page.locator("#manage-favorites")).to_have_text("管理微信收藏")
+        page.locator("#export").click()
+        expect(page.locator("#folder-title")).to_have_text("123456789")
+        expect(page.locator("#message")).to_contain_text("导出 6 张")
+        self.assertEqual(page.evaluate("mock.calls"), [
+            ["choose_folder"], ["export_qq"], ["export_wechat"], ["export_qq"],
+        ])
 
         page.locator("#home").click()
         expect(page.locator("#wechat")).to_be_focused()
         self.enter("#to-qq")
         expect(page.locator("select")).to_have_count(0)
-        expect(page.locator("#output-picker")).to_be_hidden()
         page.evaluate("""async () => {
             mock.sessions.qq = {
                 state: 'awaiting_scan', qr: 'test-qr', image: await pywebview.api.thumbnail(0)
@@ -196,10 +292,45 @@ class DesktopUiTests(unittest.TestCase):
         page.locator("#qq-connect").click()
         expect(page.get_by_role("img", name="QQ登录二维码")).to_be_visible()
         page.evaluate("mock.sessions.qq = { state: 'expired' }")
-        expect(page.locator("#retry")).to_be_visible()
+        expect(page.locator("#retry")).to_have_text("重试")
         expect(page.locator(".qr-frame")).to_be_hidden()
         page.locator("#back").click()
         expect(page.locator("#qq-connect")).to_be_focused()
+        self.assertEqual(self.errors, [])
+
+    def test_batch_edit_with_ctrl_shift_and_context_menu_keeps_previews(self):
+        self.enter("#to-qq")
+        page = self.page
+        page.evaluate("""() => {
+            mock.sessions.qq = { state: 'succeeded', account: '123' };
+            mock.favoriteIds = [0, 1, 2, 3, 4, 5];
+        }""")
+        page.locator("#manage-favorites").click()
+        expect(page.locator(".favorite-image img")).to_have_count(6)
+        tiles = page.locator(".favorite-tile")
+        tiles.last.click()
+        page.locator("#favorites-delete").click()
+        expect(page.locator("#favorites-apply")).to_be_enabled()
+        page.locator("#favorites-reset").click()
+        expect(tiles).to_have_count(6)
+        tiles.nth(5).drag_to(tiles.nth(0))
+        tiles.nth(2).click()
+        tiles.nth(4).click(modifiers=["Control"])
+        expect(page.locator('.favorite-tile[aria-pressed="true"]')).to_have_count(2)
+        tiles.nth(2).click(modifiers=["Shift"])
+        expect(page.locator('.favorite-tile[aria-pressed="true"]')).to_have_count(3)
+        tiles.nth(3).click(button="right")
+        expect(page.locator("#favorites-context-delete")).to_be_enabled()
+        page.locator("#favorites-context-delete").click()
+        expect(tiles).to_have_count(3)
+        expect(page.locator("#favorites-count")).to_contain_text("待删除 3 张")
+        self.assertEqual(page.evaluate("mock.calls"), [])
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.locator("#favorites-apply").click()
+        expect(page.locator("#message")).to_have_text("收藏修改已应用。")
+        expect(page.locator(".favorite-image img")).to_have_count(3)
+        self.assertEqual(page.evaluate("mock.previews.length"), 6)
+        self.assertEqual(page.evaluate("mock.calls"), [["favorites", "qq", ["5", "0", "4"]]])
         self.assertEqual(self.errors, [])
 
     def test_switch_accounts_and_manage_destination_only(self):
@@ -225,8 +356,8 @@ class DesktopUiTests(unittest.TestCase):
         tiles = page.locator(".favorite-tile")
         tiles.nth(2).drag_to(tiles.nth(0))
         page.locator("#favorites-apply").click()
-        expect(page.locator("#message")).to_have_text("收藏顺序已更新。")
-        self.assertEqual(page.evaluate("mock.calls.at(-1)"), ["reorder", "wechat", ["2", "0", "1"]])
+        expect(page.locator("#message")).to_have_text("收藏修改已应用。")
+        self.assertEqual(page.evaluate("mock.calls.at(-1)"), ["favorites", "wechat", ["2", "0", "1"]])
         page.locator("#direction-toggle").click()
         page.locator("#manage-favorites").click()
         expect(page.locator("#folder-title")).to_have_text("QQ收藏管理")

@@ -82,6 +82,32 @@ impl Core {
             (!record.extern_md5.is_empty()).then_some(record.extern_md5.as_str()),
         )?)
     }
+    /// Read an original for the desktop preview without writing it to the profile.
+    pub fn saved_sticker_preview_bytes(&self, account: &str, id: &str) -> Result<Vec<u8>> {
+        match self.saved_cache_bytes(account, id) {
+            Ok(bytes) => return Ok(bytes),
+            Err(error)
+                if error
+                    .downcast_ref::<wechat_profile::ProfileError>()
+                    .is_some_and(|error| {
+                        matches!(error, wechat_profile::ProfileError::NotCached)
+                    }) => {}
+            Err(error) => return Err(error),
+        }
+        let record = self
+            .profile_reader_owned(account)?
+            .saved_sticker_record(id)?;
+        let http = crate::upstream::public_media_http(&*self.upstream)?;
+        let (bytes, _) =
+            crate::async_bridge::block_on(wechat_protocol::media::fetch_sticker_original_async(
+                &record.cdn_url,
+                id,
+                &*http,
+                |_, _| Ok(()),
+            ))?;
+        Ok(bytes)
+    }
+
     /// Read one Saved item and available original/preview references. This may
     /// index owned cache bytes; it never downloads or changes Saved membership.
     pub fn custom_sticker(&self, account: &str, id: &str) -> Result<crate::CustomSticker> {

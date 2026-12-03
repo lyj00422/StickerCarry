@@ -45,6 +45,7 @@ async function connect() {
       } else if (progress.state === 'scanned') {
         status('awaiting_approval', activeQr);
       } else if (progress.state === 'logged_in') {
+        activeQr = undefined;
         status('authenticating');
       }
     },
@@ -85,6 +86,7 @@ async function listFavorites() {
   return {
     account,
     canReorder: typeof service.orderEmoji === 'function' && response.emojiInfoList.length < 2048,
+    canDelete: typeof service.deleteFavEmoji === 'function',
     items: response.emojiInfoList.map(item => ({
       md5: typeof item.md5 === 'string' ? item.md5.toLowerCase() : '',
       emojiId: String(item.eId || item.resId || ''),
@@ -106,6 +108,23 @@ async function reorderFavorites(params) {
   const response = await service.orderEmoji(order);
   if (typeof response?.result === 'number' && response.result !== 0) {
     throw failure('qq_reorder_rejected');
+  }
+  return { ok: true };
+}
+
+async function deleteFavorites({ account: expectedAccount, original, ids }) {
+  const before = await listFavorites();
+  if (!before.canDelete) throw failure('qq_delete_unavailable');
+  if (expectedAccount !== before.account || JSON.stringify(original) !== JSON.stringify(before.items.map(item => item.emojiId))) {
+    throw failure('favorites_changed');
+  }
+  if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
+      !ids.every(id => original.includes(id))) {
+    throw failure('favorites_changed');
+  }
+  const response = await service.deleteFavEmoji(ids);
+  if (typeof response?.result === 'number' && response.result !== 0) {
+    throw failure('qq_delete_rejected');
   }
   return { ok: true };
 }
@@ -133,12 +152,17 @@ async function addFavorite(path) {
 
 async function handle(method, params) {
   if (method === 'refresh') {
-    core?.refreshQr();
+    if (activeQr) {
+      activeQr = undefined;
+      status('starting');
+      core.refreshQr();
+    }
     return {};
   }
   if (!service) throw failure('qq_login_required');
   if (method === 'list') return listFavorites();
   if (method === 'reorder') return reorderFavorites(params);
+  if (method === 'delete') return deleteFavorites(params);
   if (method === 'add') return addFavorite(params.path);
   throw failure('qq_unknown_method');
 }
@@ -159,7 +183,8 @@ async function serve() {
       const result = await handle(request.method, request.params);
       send({ id: request.id, result });
     } catch (error) {
-      send({ id: request?.id, error: typeof error.code === 'string' && error.code.startsWith('qq_') ? error.code : 'qq_runtime_error' });
+      const code = error.code;
+      send({ id: request?.id, error: typeof code === 'string' && (code.startsWith('qq_') || code === 'favorites_changed') ? code : 'qq_runtime_error' });
     }
   }
 }

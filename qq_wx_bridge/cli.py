@@ -13,6 +13,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 _PROJECT = _ROOT if (_ROOT / "pyproject.toml").is_file() else Path.cwd()
 _USER_DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "QQ-WX-Bridge"
 _DESKTOP_DATA = _USER_DATA if getattr(sys, "frozen", False) else _PROJECT
+_DESKTOP_INSTALL = Path(sys.executable).parent if getattr(sys, "frozen", False) else _PROJECT
 
 
 def build_parser():
@@ -24,7 +25,7 @@ def build_parser():
     _wechat_options(desktop, account="qq-wx-test")
     _qq_options(desktop)
     desktop.add_argument("--work-dir", default=str(_DESKTOP_DATA / ".bridge-local"))
-    desktop.add_argument("--exports", default=str(_DESKTOP_DATA / "导出"))
+    desktop.add_argument("--exports", default=str(_DESKTOP_INSTALL / "导出"))
     desktop.add_argument("--qq-runtime-dir", help="QQ 后台组件目录")
 
     accounts = sub.add_parser("qq-accounts", help="列出 QQNT 本地账号")

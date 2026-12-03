@@ -117,7 +117,7 @@ function requestHost(method, params) {
 
 async function handle({ method, params }) {
   if (method === 'login') return login(params);
-  if (method !== 'list' && method !== 'add' && method !== 'reorder') throw failure('qq_unknown_method');
+  if (!['list', 'add', 'reorder', 'delete'].includes(method)) throw failure('qq_unknown_method');
   if (loginStatus.state !== 'succeeded') throw failure('qq_login_required');
   return requestHost(method, params);
 }

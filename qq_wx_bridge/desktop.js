@@ -15,10 +15,10 @@ const directions = {
   wechat: { short: 'WX', target: '微信', read: '导出 QQ 收藏' },
   qq: { short: 'QQ', target: 'QQ', read: '导出微信收藏' },
 };
-const emptyLibrary = () => ({ output: '', folders: [], items: [] });
+const emptyLibrary = () => ({ folders: [], items: [] });
 let library = emptyLibrary();
 let items = [];
-let folder = '';
+let folder = null;
 let page = 0;
 let target = 'wechat';
 let filter = 'all';
@@ -27,7 +27,8 @@ let accountDialogPlatform;
 let favoritesPlatform = 'qq';
 let savedFavorites = null;
 let favoriteDraft = [];
-let selectedFavorite = null;
+const selectedFavorites = new Set();
+let favoriteAnchor = null;
 let draggedFavorite = null;
 let favoritesRequest = 0;
 let favoritesLoading = false;
@@ -44,6 +45,7 @@ let loginIntent = null;
 const loginMessages = {
   idle: '等待登录', preparing: '正在准备 QQ 运行文件，首次使用可能需要下载…',
   starting: '正在生成二维码…', queued: '正在生成二维码…', resuming: '正在恢复登录…',
+  retrying_start: '正在生成二维码…',
   reconnecting: '正在恢复已有微信授权…',
   awaiting_approval: '请在手机上确认登录',
   authenticating: '正在完成登录…', succeeded: '正在确认登录状态…',
@@ -61,12 +63,16 @@ const errorMessages = {
   qq_component_unavailable: '无法准备 QQ 登录组件，请检查网络后重试',
   qq_favorites_unavailable: '当前 QQ 组件无法读写收藏表情',
   qq_login_required: '请先登录目标 QQ', qq_login_failed: 'QQ 登录失败，请重新连接',
+  wechat_login_required: '请先登录目标微信',
   qq_add_rejected: 'QQ 拒绝收藏这张图片', qq_add_unconfirmed: '收藏列表尚未确认写入，任务已暂停',
   qq_list_failed: '读取 QQ 收藏列表失败', qq_timeout: '等待 QQ 响应超时',
-  qq_export_cache_missing: '请用同一个账号登录电脑版 QQ，打开收藏表情面板，加载完成后再导出。',
+  qq_export_image_unavailable: '下载 QQ 收藏原图失败，可以重新导出重试。',
   qq_reorder_unavailable: '当前 QQ 组件或收藏列表不支持排序。',
   qq_reorder_rejected: 'QQ 拒绝更新收藏顺序。',
   qq_reorder_unconfirmed: 'QQ 尚未确认新顺序，请刷新收藏。',
+  qq_delete_unavailable: '当前 QQ 组件不支持删除收藏。',
+  qq_delete_rejected: 'QQ 拒绝删除这张收藏表情。',
+  favorite_delete_unconfirmed: '尚未确认删除结果，请刷新收藏。',
   favorites_changed: '收藏顺序已变化，请重新排序。',
   sticker_revision_mismatch: '收藏顺序已变化，请重新排序。',
   http_412: '收藏顺序已变化，请重新排序。',
@@ -79,6 +85,8 @@ const errorMessages = {
   image_format_unsupported: '微信不支持该文件格式', image_source_too_large: '原图超过媒体大小限制',
   batch_file_changed: '文件已变化，请刷新列表后重试',
   import_history_error: '无法保存导入记录，请检查工作目录后重试',
+  qq_file_error: '无法读取原图或写入临时目录',
+  qq_staging_cleanup_failed: '无法清理 QQ 临时文件，导入已暂停',
   sticker_input_unsupported: '微信暂不支持该动画格式',
   sticker_output_size_limit: '生成的表情超过微信 1 MiB 限制',
   sticker_adjustment_required: '表情的尺寸、帧数或时长超过微信限制',
@@ -180,13 +188,6 @@ function showScreen(screen, focus) {
   if (focus) focus.focus({ preventScroll: true });
 }
 
-function renderOutput(path) {
-  const detail = path ? `原图目录：${path}` : '';
-  setText('output', detail);
-  el('output-picker').title = detail ? `更改原图目录\n${detail}` : '更改原图目录';
-  el('export').title = detail;
-}
-
 function invalidateNavigation() {
   ++navigation;
   ++previewGeneration;
@@ -200,7 +201,7 @@ function openDirection(platform, focus = el('folder-title')) {
   target = platform;
   setFilter('all');
   library = emptyLibrary();
-  folder = '';
+  folder = null;
   page = 0;
   selection.clear();
   previewCache.clear();
@@ -216,8 +217,6 @@ function openDirection(platform, focus = el('folder-title')) {
   el('direction-toggle').setAttribute('aria-label', `${directions[source].short} 到 ${direction.short}，切换导入方向`);
   setText('export', direction.read);
   setFavoriteMode();
-  renderOutput('');
-  el('output-picker').hidden = platform === 'qq';
   showErrors([]);
   message('');
   renderFolders();
@@ -254,7 +253,7 @@ function openAccount(platform, trigger) {
   el('account-dialog').showModal();
 }
 
-async function signIn(platform, onSuccess, trigger) {
+async function signIn(platform, onSuccess, trigger, refresh = false) {
   const current = ++loginGeneration;
   loginIntent = { platform, onSuccess, trigger };
   const app = directions[platform].target;
@@ -265,14 +264,21 @@ async function signIn(platform, onSuccess, trigger) {
   let knownQr = null;
   let start = true;
   let showedLogin = false;
+  if (!el('sign-in').hidden) {
+    showQr(false);
+    el('qr').removeAttribute('src');
+    el('retry').hidden = true;
+    setText('login-status', loginMessages.starting);
+  }
   while (current === loginGeneration) {
     let status;
     try {
-      status = await (platform === 'qq' ? api().login_qq(start, knownQr) : api().login(start, knownQr));
+      status = await (platform === 'qq' ? api().login_qq(start, knownQr) : api().login(start, knownQr, refresh));
     } catch (error) {
       status = { state: 'error', code: error.message };
     }
     if (current !== loginGeneration) return;
+    refresh = false;
     const now = Date.now();
     if (status.state === 'preparing' && now < preparationDeadline) deadline = now + loginTimeout;
     if (status.state !== 'succeeded' && now > deadline) status = { state: 'expired' };
@@ -311,12 +317,14 @@ async function signIn(platform, onSuccess, trigger) {
     const text = status.code ? describe(status.code) : label || '暂时无法连接，请重试。';
     setText('login-status', text);
     el('login-status').classList.toggle('error', terminal);
+    const canRefresh = status.state === 'awaiting_scan';
+    setText('retry', canRefresh ? '刷新二维码' : '重试');
+    el('retry').hidden = !canRefresh && !terminal;
     if (terminal) {
       loginIntent.finished = true;
-      el('retry').hidden = false;
       return;
     }
-    start = restoring;
+    start = restoring || status.state === 'retrying_start';
     await wait(1300);
   }
 }
@@ -337,8 +345,7 @@ async function loadLibrary() {
     for (const id of selection) {
       if (!available.has(id)) selection.delete(id);
     }
-    if (!library.folders.some(item => item.path === folder)) folder = '';
-    renderOutput(library.output);
+    if (folder && !library.folders.some(item => item.path === folder)) folder = null;
     renderFolders();
     renderGrid();
   } catch (error) {
@@ -358,14 +365,14 @@ function updateControls() {
   const locked = busy || loading;
   setText('selection', selection.size ? `已选 ${selection.size} 张` : '');
   el('register').disabled = locked || !selection.size;
-  el('register-all').disabled = locked || !library.items.some(item => !item.imported);
+  el('register-all').disabled = locked || folder === null || !library.items.some(item => !item.imported);
   el('select-folder').disabled = locked || !items.some(item => !item.imported);
   el('clear').disabled = !selection.size;
   el('export').disabled = locked || favoritesLoading || managing;
   el('manage-favorites').disabled = busy || favoritesLoading;
   el('qq-account').disabled = busy || favoritesLoading;
   if (managing) renderFavoriteControls();
-  for (const id of ['add', 'output-picker', 'reload']) el(id).disabled = locked;
+  for (const id of ['add', 'reload']) el(id).disabled = locked;
   for (const id of ['home', 'direction-toggle', 'qq-connect', 'wechat-connect']) el(id).disabled = busy || favoritesLoading;
 }
 
@@ -376,6 +383,8 @@ function updateEmptyState() {
     setText('empty-title', '正在读取表情库…');
   } else if (loadFailed) {
     setText('empty-title', '无法读取表情库');
+  } else if (folder === null) {
+    setText('empty-title', '可直接导出收藏，或从左侧选择文件夹。');
   } else if (filter !== 'all') {
     setText('empty-title', filter === 'imported' ? '暂无已导入表情' : '暂无待导入表情');
   } else {
@@ -390,7 +399,8 @@ function renderFolders() {
     const button = document.createElement('button');
     const icon = document.createElement('span');
     const name = document.createElement('span');
-    button.className = item.parent ? 'folder folder-child' : 'folder';
+    button.className = 'folder';
+    button.dataset.depth = item.depth || 0;
     button.type = 'button';
     button.title = item.path || item.name;
     button.setAttribute('aria-current', String(item.path === folder));
@@ -455,9 +465,10 @@ function createCard(item) {
 
 function renderGrid() {
   const activeFolder = library.folders.find(item => item.path === folder);
-  const folderItems = activeFolder ? library.items.filter(item => item.folders.includes(folder)) : library.items;
+  const folderItems = folder === null ? [] :
+    activeFolder ? library.items.filter(item => item.folders.includes(folder)) : library.items;
   items = folderItems.filter(item => filter === 'all' || Boolean(item.imported) === (filter === 'imported'));
-  const folderTitle = activeFolder?.name || '全部表情';
+  const folderTitle = activeFolder?.name || (folder === null ? '选择文件夹' : '全部表情');
   setText('folder-title', folderTitle);
   el('folder-title').title = folderTitle;
   const pages = Math.max(1, Math.ceil(items.length / pageSize));
@@ -512,11 +523,15 @@ async function fillPreviews(cards, index, current, platform) {
   }
 }
 
-async function pick(asOutput) {
+async function pick() {
   const current = navigation;
   try {
-    const result = await api().choose_folder(asOutput);
-    if (result.ok && current === navigation) await refreshLibrary();
+    const result = await api().choose_folder();
+    if (result.ok && current === navigation) {
+      folder = result.path;
+      page = 0;
+      await refreshLibrary();
+    }
   } catch (error) {
     if (current === navigation) message(describe(error.message), true);
   }
@@ -537,11 +552,14 @@ async function run(kind, ids) {
   const progress = el('progress');
   progress.hidden = false;
   progress.removeAttribute('value');
-  message(kind === 'register' ? '正在添加到收藏…' : kind === 'reorder' ? '正在更新收藏顺序…' : '正在导出原图…');
+  message({
+    register: '正在添加到收藏…',
+    favorites: '正在应用收藏修改…',
+  }[kind] || '正在导出原图…');
   try {
     let start;
     if (kind === 'export') start = await api().export_qq();
-    else if (kind === 'reorder') start = await api().reorder_favorites(target, savedFavorites.revision, favoriteDraft.map(item => item.id));
+    else if (kind === 'favorites') start = await api().apply_favorite_changes(target, savedFavorites.revision, favoriteDraft.map(item => item.id));
     else if (kind === 'export_wechat') start = await api().export_wechat();
     else start = await api().register(ids, target);
     if (!start.ok) throw new Error(describe(start.error));
@@ -565,27 +583,35 @@ async function run(kind, ids) {
     progress.hidden = true;
     el('stop').hidden = true;
     updateControls();
+    void drainFavoritePreviews();
   }
 }
 
 async function finishTask(kind, task) {
   const result = task.result;
-  if (kind === 'reorder') {
+  if (kind === 'favorites') {
     if (!result.ok) {
       await loadFavorites(target);
       message(describe(result.error || result.status), true);
       return;
     }
     useFavoriteCollection(result.collection);
-    favoritePreviews.clear();
     renderFavorites();
-    message('收藏顺序已更新。');
+    message('收藏修改已应用。');
     return;
   }
   if (kind === 'register') {
     await loadLibrary();
+    const confirmed = new Set(task.confirmed_ids || []);
+    for (const id of confirmed) selection.delete(id);
+    if (confirmed.size) {
+      for (const item of library.items) {
+        if (confirmed.has(item.id)) item.imported = true;
+      }
+      renderGrid();
+    }
     const total = result.total ?? task.total;
-    const done = result.done ?? 0;
+    const done = result.done ?? task.done ?? 0;
     const skipped = (result.results || []).filter(item => item.status === 'already_exists').length;
     const failures = (result.results || []).filter(item => !item.ok);
     const ended = { done: '完成', partial: '处理完成', paused: '已暂停', cancelled: '已停止' };
@@ -597,20 +623,18 @@ async function finishTask(kind, task) {
     showErrors(failures);
     return;
   }
+  if (result.folder) {
+    folder = result.folder;
+    page = 0;
+  }
   await loadLibrary();
   const stopped = result.cancelled ? '已停止 · ' : '';
   const refreshHint = loadFailed ? ' · 表情库刷新失败，请重试' : '';
   if (kind === 'export') {
     if (typeof result.copied !== 'number') throw new Error(describe(result.error || result.status));
-    if (result.root && library.folders.some(item => item.path === result.root)) {
-      folder = result.root;
-      page = 0;
-      renderFolders();
-      renderGrid();
-    }
-    const summary = `导出 ${result.copied} 张，复用 ${result.reused} 张，跳过 ${result.skipped} 张，失败 ${result.failed.length} 张`;
+    const summary = `导出 ${result.copied} 张，复用 ${result.reused} 张，失败 ${result.failed.length} 张`;
     message(stopped + summary + refreshHint, loadFailed || result.failed.length > 0);
-    showErrors(result.failed.map(item => ({ name: item.source, error: item.error })));
+    showErrors(result.failed);
   } else {
     if (typeof result.exported !== 'number') throw new Error(describe(result.error || result.status));
     const summary = `已导出 ${result.exported} / ${result.total} 张，跳过 ${result.skipped.length} 张`;
@@ -632,11 +656,12 @@ function showErrors(items) {
 }
 
 function favoritesDirty() {
-  return savedFavorites && favoriteDraft.some((item, index) => item.id !== savedFavorites.items[index].id);
+  return savedFavorites && (favoriteDraft.length !== savedFavorites.items.length ||
+    favoriteDraft.some((item, index) => item.id !== savedFavorites.items[index].id));
 }
 
 function leaveDraft() {
-  return !favoritesDirty() || window.confirm('放弃尚未应用的排序？');
+  return !favoritesDirty() || window.confirm('放弃尚未应用的收藏修改？');
 }
 
 function favoriteStatus(text, error = false) {
@@ -646,13 +671,22 @@ function favoriteStatus(text, error = false) {
 function renderFavoriteControls() {
   const locked = busy || favoritesLoading;
   const editable = Boolean(savedFavorites?.canReorder && favoriteDraft.length > 1 && !locked);
-  const selected = editable && selectedFavorite !== null;
+  const selected = editable && selectedFavorites.size === 1;
   const dirty = favoritesDirty();
+  const removed = savedFavorites ? savedFavorites.items.length - favoriteDraft.length : 0;
+  const counts = savedFavorites ? [`${favoriteDraft.length} 张收藏表情`] : [];
+  if (selectedFavorites.size) counts.push(`已选 ${selectedFavorites.size} 张`);
+  if (removed) counts.push(`待删除 ${removed} 张`);
+  setText('favorites-count', counts.join(' · '));
   el('favorites-position').disabled = !selected;
   el('favorites-position').max = favoriteDraft.length;
   el('favorites-move').disabled = !selected;
-  el('favorites-reset').disabled = !editable || !dirty;
-  el('favorites-apply').disabled = !editable || !dirty;
+  el('favorites-delete').disabled = locked || !savedFavorites?.canDelete || !selectedFavorites.size;
+  el('favorites-delete').title = savedFavorites && !savedFavorites.canDelete
+    ? describe('qq_delete_unavailable') : '从修改草稿中移除所选表情';
+  el('favorites-context-delete').disabled = el('favorites-delete').disabled;
+  el('favorites-reset').disabled = locked || !dirty;
+  el('favorites-apply').disabled = locked || !dirty;
   el('home').disabled = locked;
   el('manage-favorites').disabled = locked;
   el('reload').disabled = locked;
@@ -660,7 +694,7 @@ function renderFavoriteControls() {
   for (const button of el('favorites-grid').querySelectorAll('button')) {
     button.disabled = locked;
     button.draggable = editable;
-    button.setAttribute('aria-pressed', String(button.dataset.id === selectedFavorite));
+    button.setAttribute('aria-pressed', String(selectedFavorites.has(button.dataset.id)));
   }
 }
 
@@ -671,7 +705,9 @@ function clearFavoriteView() {
   favoritesLoading = false;
   savedFavorites = null;
   favoriteDraft = [];
-  selectedFavorite = null;
+  selectedFavorites.clear();
+  favoriteAnchor = null;
+  el('favorites-context-delete').hidden = true;
   draggedFavorite = null;
   favoriteObserver.disconnect();
   favoritePreviews.clear();
@@ -692,15 +728,14 @@ const favoriteObserver = new IntersectionObserver(entries => {
   for (const { target: tile, isIntersecting } of entries) {
     if (!isIntersecting) continue;
     favoriteObserver.unobserve(tile);
-    const { id, platform, revision } = tile.dataset;
-    const key = `${platform}/${revision}/${id}`;
-    if (!favoritePreviews.has(key)) {
+    const { id, platform } = tile.dataset;
+    if (!favoritePreviews.has(id)) {
       const generation = favoritesRequest;
-      favoritePreviews.set(key, new Promise(resolve => {
+      favoritePreviews.set(id, new Promise(resolve => {
         favoritePreviewQueue.push(async () => {
-          if (generation !== favoritesRequest || busy) return resolve(null);
+          if (generation !== favoritesRequest) return resolve(null);
           try {
-            resolve(await api().favorite_thumbnail(platform, id, revision));
+            resolve(await api().favorite_thumbnail(platform, id, savedFavorites.revision));
           } catch {
             resolve(null);
           }
@@ -708,9 +743,11 @@ const favoriteObserver = new IntersectionObserver(entries => {
         void drainFavoritePreviews();
       }));
     }
-    void favoritePreviews.get(key).then(src => {
+    const pending = favoritePreviews.get(id);
+    void pending.then(src => {
       if (!tile.isConnected) return;
       if (!src) {
+        if (favoritePreviews.get(id) === pending) favoritePreviews.delete(id);
         tile.querySelector('.favorite-image').textContent = '无预览';
         return;
       }
@@ -726,19 +763,47 @@ const favoriteObserver = new IntersectionObserver(entries => {
 const favoritePreviewQueue = [];
 let activeFavoritePreviews = 0;
 async function drainFavoritePreviews() {
-  if (activeFavoritePreviews >= previewWorkers) return;
-  activeFavoritePreviews++;
-  try {
-    while (favoritePreviewQueue.length) await favoritePreviewQueue.shift()();
-  } finally {
-    activeFavoritePreviews--;
+  while (!busy && favoritePreviewQueue.length && activeFavoritePreviews < previewWorkers) {
+    activeFavoritePreviews++;
+    void favoritePreviewQueue.shift()().finally(() => {
+      activeFavoritePreviews--;
+      void drainFavoritePreviews();
+    });
   }
 }
 
-function selectFavorite(id) {
-  selectedFavorite = id;
-  el('favorites-position').value = favoriteDraft.findIndex(item => item.id === id) + 1;
+function selectFavorite(id, { ctrlKey = false, shiftKey = false } = {}) {
+  const index = favoriteDraft.findIndex(item => item.id === id);
+  const anchor = favoriteDraft.findIndex(item => item.id === favoriteAnchor);
+  if (shiftKey && anchor >= 0) {
+    if (!ctrlKey) selectedFavorites.clear();
+    for (const item of favoriteDraft.slice(Math.min(index, anchor), Math.max(index, anchor) + 1)) {
+      selectedFavorites.add(item.id);
+    }
+  } else {
+    if (!ctrlKey) selectedFavorites.clear();
+    if (selectedFavorites.has(id)) selectedFavorites.delete(id);
+    else selectedFavorites.add(id);
+    favoriteAnchor = id;
+  }
+  updateFavoriteSelection();
+}
+
+function updateFavoriteSelection() {
+  const [id] = selectedFavorites;
+  el('favorites-position').value = selectedFavorites.size === 1
+    ? favoriteDraft.findIndex(item => item.id === id) + 1 : '';
   renderFavoriteControls();
+}
+
+function removeSelectedFavorites() {
+  el('favorites-context-delete').hidden = true;
+  if (el('favorites-delete').disabled || !managing) return;
+  favoriteDraft = favoriteDraft.filter(item => !selectedFavorites.has(item.id));
+  selectedFavorites.clear();
+  favoriteAnchor = null;
+  renderFavorites();
+  favoriteStatus('收藏修改尚未应用。');
 }
 
 function moveFavorite(id, index) {
@@ -747,18 +812,20 @@ function moveFavorite(id, index) {
       !Number.isInteger(index) || index < 0 || index >= favoriteDraft.length) return;
   const [item] = favoriteDraft.splice(from, 1);
   favoriteDraft.splice(index, 0, item);
-  selectedFavorite = id;
-  renderFavorites(true);
-  favoriteStatus(favoritesDirty() ? '排序尚未应用' : '');
+  selectedFavorites.clear();
+  selectedFavorites.add(id);
+  favoriteAnchor = id;
+  renderFavorites(id);
+  favoriteStatus(favoritesDirty() ? '收藏修改尚未应用。' : '');
 }
 
-function renderFavorites(focusSelected = false) {
+function renderFavorites(focusId) {
   favoriteObserver.disconnect();
+  el('favorites-context-delete').hidden = true;
   const platform = favoritesPlatform;
   const app = directions[platform].target;
   setText('folder-title', `${app}收藏管理`);
-  setText('favorites-apply', `应用到 ${app}`);
-  setText('favorites-count', savedFavorites ? `${favoriteDraft.length} 张收藏表情` : '');
+  setText('favorites-apply', `应用修改到 ${app}`);
   const tiles = favoriteDraft.map((item, index) => {
     const li = document.createElement('li');
     const button = document.createElement('button');
@@ -775,7 +842,20 @@ function renderFavorites(focusSelected = false) {
     rank.textContent = index + 1;
     rank.setAttribute('aria-hidden', 'true');
     button.append(image, rank);
-    button.addEventListener('click', () => selectFavorite(item.id));
+    button.addEventListener('click', event => selectFavorite(item.id, event));
+    button.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      if (button.disabled) return;
+      if (!selectedFavorites.has(item.id)) selectFavorite(item.id);
+      const menu = el('favorites-context-delete');
+      menu.hidden = false;
+      const tileBounds = button.getBoundingClientRect();
+      const x = event.clientX || tileBounds.left;
+      const y = event.clientY || tileBounds.bottom;
+      menu.style.left = `${Math.min(x, innerWidth - menu.offsetWidth - 4)}px`;
+      menu.style.top = `${Math.min(y, innerHeight - menu.offsetHeight - 4)}px`;
+      if (!menu.disabled) menu.focus();
+    });
     button.addEventListener('dragstart', event => {
       draggedFavorite = item.id;
       event.dataTransfer.effectAllowed = 'move';
@@ -804,15 +884,15 @@ function renderFavorites(focusSelected = false) {
   empty.hidden = tiles.length > 0;
   empty.textContent = favoritesLoading ? '正在同步收藏…' : savedFavorites ? '暂无收藏表情' : '';
   for (const li of tiles) favoriteObserver.observe(li.firstElementChild);
-  if (selectedFavorite !== null) selectFavorite(selectedFavorite);
-  else renderFavoriteControls();
-  if (focusSelected) tiles.find(li => li.firstElementChild.dataset.id === selectedFavorite)?.firstElementChild.focus();
+  updateFavoriteSelection();
+  if (focusId) tiles.find(li => li.firstElementChild.dataset.id === focusId)?.firstElementChild.focus();
 }
 
 function useFavoriteCollection(collection) {
   savedFavorites = collection;
   favoriteDraft = [...collection.items];
-  selectedFavorite = null;
+  selectedFavorites.clear();
+  favoriteAnchor = null;
   el('favorites-position').value = '';
 }
 
@@ -822,10 +902,10 @@ async function loadFavorites(platform) {
   favoritesLoading = true;
   savedFavorites = null;
   favoriteDraft = [];
-  selectedFavorite = null;
+  selectedFavorites.clear();
+  favoriteAnchor = null;
   favoritePreviews.clear();
-    favoritePreviews.clear();
-    renderFavorites();
+  renderFavorites();
   favoriteStatus('');
   try {
     const result = await api().favorites(platform);
@@ -862,14 +942,33 @@ el('manage-favorites').addEventListener('click', event => {
   }, event.currentTarget);
 });
 el('favorites-apply').addEventListener('click', () => {
-  if (managing && favoritesDirty()) void run('reorder');
+  if (!managing || !favoritesDirty()) return;
+  const removed = savedFavorites.items.length - favoriteDraft.length;
+  if (removed && !window.confirm(`应用修改并从当前${directions[target].target}账号删除 ${removed} 张收藏表情？`)) return;
+  void run('favorites');
 });
+el('favorites-delete').addEventListener('click', removeSelectedFavorites);
+el('favorites-context-delete').addEventListener('click', removeSelectedFavorites);
+document.addEventListener('pointerdown', event => {
+  if (event.target !== el('favorites-context-delete')) el('favorites-context-delete').hidden = true;
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !el('favorites-context-delete').hidden) {
+    el('favorites-context-delete').hidden = true;
+    const id = favoriteAnchor;
+    [...el('favorites-grid').querySelectorAll('button')].find(button => button.dataset.id === id)?.focus();
+  }
+});
+el('favorites-wrap').addEventListener('scroll', () => { el('favorites-context-delete').hidden = true; });
 el('favorites-reset').addEventListener('click', () => {
   useFavoriteCollection(savedFavorites);
-  message('已撤销未应用的排序。');
+  message('已撤销未应用的收藏修改。');
   renderFavorites();
 });
-el('favorites-move').addEventListener('click', () => moveFavorite(selectedFavorite, el('favorites-position').valueAsNumber - 1));
+el('favorites-move').addEventListener('click', () => {
+  const [id] = selectedFavorites;
+  moveFavorite(id, el('favorites-position').valueAsNumber - 1);
+});
 el('favorites-position').addEventListener('keydown', event => {
   if (event.key === 'Enter') el('favorites-move').click();
 });
@@ -904,7 +1003,7 @@ for (const platform of Object.keys(sessions)) {
   el(`${platform}-connect`).addEventListener('click', event => openAccount(platform, event.currentTarget));
 }
 el('retry').addEventListener('click', () => {
-  if (loginIntent) signIn(loginIntent.platform, loginIntent.onSuccess, loginIntent.trigger);
+  if (loginIntent) signIn(loginIntent.platform, loginIntent.onSuccess, loginIntent.trigger, !loginIntent.finished);
 });
 el('back').addEventListener('click', () => returnFromLogin(loginIntent?.trigger));
 el('home').addEventListener('click', () => {
@@ -916,8 +1015,7 @@ el('home').addEventListener('click', () => {
 el('direction-toggle').addEventListener('click', event => {
   if (!managing || leaveDraft()) openDirection(target === 'wechat' ? 'qq' : 'wechat', event.currentTarget);
 });
-el('add').addEventListener('click', () => pick(false));
-el('output-picker').addEventListener('click', () => pick(true));
+el('add').addEventListener('click', pick);
 el('reload').addEventListener('click', () => {
   if (!managing) void refreshLibrary();
   else if (!busy && leaveDraft()) void loadFavorites(target);
@@ -926,20 +1024,13 @@ el('export').addEventListener('click', event => {
   const source = target === 'wechat' ? 'qq' : 'wechat';
   signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), event.currentTarget);
 });
-el('register').addEventListener('click', event => {
-  signIn(target, () => {
-    if (selection.size) return run('register', [...selection]);
-    message('所选表情已导入。');
-  }, event.currentTarget);
+el('register').addEventListener('click', () => {
+  if (selection.size) void run('register', [...selection]);
 });
-el('register-all').addEventListener('click', event => {
-  const pending = () => library.items.filter(item => !item.imported).map(item => item.id);
-  if (window.confirm(`将库中待导入的 ${pending().length} 张表情导入${directions[target].target}？`)) {
-    signIn(target, () => {
-      const ids = pending();
-      if (ids.length) return run('register', ids);
-      message('库中表情已全部导入。');
-    }, event.currentTarget);
+el('register-all').addEventListener('click', () => {
+  const pending = library.items.filter(item => !item.imported).map(item => item.id);
+  if (pending.length && window.confirm(`将库中待导入的 ${pending.length} 张表情导入${directions[target].target}？`)) {
+    void run('register', pending);
   }
 });
 el('stop').addEventListener('click', async event => {

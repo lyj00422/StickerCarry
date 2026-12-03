@@ -14,8 +14,20 @@ pub(super) fn routes() -> Router<App> {
         .route("/v1/accounts/{a}/custom-stickers", get(custom).post(add))
         .route(
             "/v1/accounts/{a}/custom-stickers/{id}",
-            get(custom_item).patch(move_item),
+            get(custom_item).patch(move_item).delete(remove),
         )
+        .route(
+            "/v1/accounts/{a}/custom-stickers/{id}/preview",
+            get(preview),
+        )
+}
+
+async fn preview(
+    State(app): State<App>,
+    Path((account, id)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let bytes = work(move || app.core.saved_sticker_preview_bytes(&account, &id)).await?;
+    Ok(([(axum::http::header::CACHE_CONTROL, "no-store")], bytes).into_response())
 }
 
 async fn prepare(
@@ -121,6 +133,24 @@ async fn move_item(
     .await;
     mutation_result(app, a, result).await
 }
+async fn remove(
+    State(app): State<App>,
+    Path((a, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let key = idempotency_key(&headers)?.to_owned();
+    let revision = collection_match(&headers)?;
+    let guard = app.core.lock_account(&a).await?;
+    let core = app.core.clone();
+    let account = a.clone();
+    let result = work(move || {
+        let _guard = guard;
+        core.remove_custom_sticker(&account, &key, &id, &revision)
+    })
+    .await;
+    mutation_result(app, a, result).await
+}
+
 async fn mutation_result(
     app: App,
     account: String,
