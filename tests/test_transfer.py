@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -25,13 +26,16 @@ def sample(path):
 
 
 class FakeWechat(_StickerOperations):
-    def __init__(self, images):
+    def __init__(self, images, account=None):
         self.images = images
+        self.journal_namespace = account
         self.wait = 1
 
     def _request(self, method, route, **options):
         if route == "":
-            return {"authenticated": True}
+            return {"authenticated": True, "ownUsername": self.journal_namespace}
+        if route == "/auth/logout-local":
+            return {"ok": True}
         if route == "/custom-stickers":
             return {"items": [{"id": item} for item in self.images]}
         if method == "POST" and route == "/sticker-downloads":
@@ -46,14 +50,15 @@ class FakeWechat(_StickerOperations):
 
 
 class FakeQQ:
-    def __init__(self, *, confirm=True, initial=()):
+    def __init__(self, *, confirm=True, initial=(), account=None):
         self.confirm = confirm
+        self.account = account
         self.items = [{"md5": digest} for digest in initial]
         self.writes = []
 
     def request(self, method, params=None, **kwargs):
         if method == "list":
-            return {"items": self.items}
+            return {"account": self.account, "items": self.items}
         image = Path(params["path"]).read_bytes()
         self.writes.append(image)
         if self.confirm:
@@ -70,6 +75,8 @@ class FakeWechatRegistration(_StickerOperations):
 
     def _request(self, method, route, **options):
         self.requests.append((method, route))
+        if route == "":
+            return {"authenticated": True, "ownUsername": self.journal_namespace}
         if method == "DELETE":
             raise StickerApiError("http_503:uploads")
         if route == "/jobs/register":
@@ -245,6 +252,108 @@ class TransferTests(unittest.TestCase):
             result = import_images(reopened, [renamed], history=desktop._qq_history(), **options)
             self.assertTrue(result["ok"])
             self.assertEqual(reopened.writes, [data])
+
+    def test_qq_account_transfer_limits_selection_and_checks_the_target(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root).resolve()
+            local = directory / "local"
+            local.mkdir()
+            data = sample(local / "source.gif")
+            desktop = Desktop(build_parser().parse_args([
+                "desktop", "--work-dir", str(directory / "work"),
+                "--exports", str(directory / "exports"),
+            ]))
+            desktop._folders.append(local)
+            bridge = desktop._qq_bridge
+            self.addCleanup(bridge.close)
+            source = FakeQQ(account="12345")
+            source.items = [{"emojiId": "original"}]
+            bridge.connection = Mock(return_value={"state": "succeeded", "account": "12345"})
+            bridge.request = Mock(side_effect=source.request)
+
+            with desktop._export_session(), patch(
+                "qq_wx_bridge.qq_bridge.favorite_image", return_value=data
+            ):
+                self.assertTrue(desktop.export_qq()["ok"])
+                desktop._worker.join(5)
+                exported = desktop.task()["result"]
+                self.assertEqual(exported["account"], "12345")
+                library = desktop.library("qq")
+                folder = next(folder for folder in library["folders"] if folder["depth"] == 2)
+                self.assertEqual((folder["platform"], folder["account"]), ("qq", "12345"))
+
+                self.assertEqual(
+                    desktop.register(None, "qq", "12345", "12345")["error"],
+                    "same_transfer_account",
+                )
+                self.assertFalse(desktop.register(
+                    [(local / "source.gif").as_uri()], "qq", "12345", "67890"
+                )["ok"])
+                self.assertTrue(desktop.register(None, "qq", "12345", "67890")["ok"])
+                desktop._worker.join(5)
+                self.assertEqual(desktop.task()["result"]["error"], "target_account_changed")
+                self.assertEqual(source.writes, [])
+
+                self.assertTrue(desktop.logout("qq")["ok"])
+                bridge.connection.return_value = {"state": "succeeded", "account": "67890"}
+                self.assertTrue(desktop.register(None, "qq", "12345", "67890")["ok"])
+                desktop._worker.join(5)
+                self.assertEqual(desktop.task()["result"]["error"], "target_account_changed")
+                self.assertEqual(source.writes, [])
+
+                target = FakeQQ(account="67890")
+                bridge.request.side_effect = target.request
+                self.assertTrue(desktop.register(None, "qq", "12345", "67890")["ok"])
+                desktop._worker.join(5)
+                self.assertTrue(desktop.task()["result"]["ok"])
+                self.assertEqual(target.writes, [data])
+                add = next(call for call in bridge.request.call_args_list if call.args[0] == "add")
+                self.assertEqual(add.args[1]["account"], "67890")
+                self.assertEqual(
+                    desktop.task()["confirmed_ids"],
+                    [Path(exported["paths"][0]).as_uri()],
+                )
+
+    def test_wechat_account_transfer_reuses_exports_after_switching_profiles(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root).resolve()
+            (directory / "work").mkdir()
+            data = sample(directory / "original.png")
+            desktop = Desktop(build_parser().parse_args([
+                "desktop", "--work-dir", str(directory / "work"),
+                "--exports", str(directory / "exports"),
+            ]))
+            source = FakeWechat({"original": data}, "wxid_source")
+            target = FakeWechatRegistration("wxid_target")
+            with desktop._export_session(), patch(
+                "qq_wx_bridge.desktop.make_client", side_effect=[source, target]
+            ):
+                self.assertTrue(desktop.export_wechat()["ok"])
+                desktop._worker.join(5)
+                exported = desktop.task()["result"]
+                self.assertEqual(exported["account"], "wxid_source")
+                self.assertTrue(desktop.logout("wechat")["ok"])
+                self.assertEqual(desktop.connection("wechat")["account"], "wxid_target")
+                item = desktop.library("wechat")["items"][0]
+                self.assertFalse(item["imported"])
+                self.assertTrue(desktop.register(
+                    [item["id"]], "wechat", "wxid_source", "wxid_other"
+                )["ok"])
+                desktop._worker.join(5)
+                self.assertEqual(desktop.task()["result"]["error"], "target_account_changed")
+                self.assertNotIn(("POST", "/uploads"), target.requests)
+
+                self.assertTrue(desktop.register(
+                    [item["id"]], "wechat", "wxid_source", "wxid_target"
+                )["ok"])
+                desktop._worker.join(5)
+                self.assertTrue(desktop.task()["result"]["ok"])
+                self.assertIn(("POST", "/custom-stickers"), target.requests)
+                self.assertTrue(desktop.library("wechat")["items"][0]["imported"])
+                self.assertFalse(source.imported(
+                    desktop._pipeline.work_dir / "sticker-api",
+                    hashlib.sha256(data).hexdigest(),
+                ))
 
     def test_wechat_checkpoints_only_confirmed_imports_and_reads_legacy_history(self):
         with tempfile.TemporaryDirectory() as root:

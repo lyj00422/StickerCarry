@@ -25,6 +25,14 @@
           <span class="route-title">微信 <span aria-hidden="true">→</span><span class="sr-only">到</span> QQ</span>
           <span class="route-jump" aria-hidden="true">›</span>
         </button>
+        <button id="qq-to-qq" class="route" type="button" disabled>
+          <span class="route-title">QQ <span aria-hidden="true">→</span><span class="sr-only">到</span> QQ</span>
+          <span class="route-jump" aria-hidden="true">›</span>
+        </button>
+        <button id="wechat-to-wechat" class="route" type="button" disabled>
+          <span class="route-title">微信 <span aria-hidden="true">→</span><span class="sr-only">到</span> 微信</span>
+          <span class="route-jump" aria-hidden="true">›</span>
+        </button>
       </div>
       <p id="bridge-status" class="sr-only" role="status">正在连接桌面组件…</p>
     </div>
@@ -55,6 +63,11 @@
 
       <section class="source" aria-label="收藏来源">
         <button id="export" type="button">导出 QQ 收藏</button>
+        <div id="transfer-accounts" hidden>
+          <p id="transfer-source"></p>
+          <p id="transfer-target"></p>
+          <button id="switch-target" type="button">登录目标账号</button>
+        </div>
       </section>
 
       <nav class="folder-section" aria-labelledby="folders-title">

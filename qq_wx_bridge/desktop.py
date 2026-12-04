@@ -48,7 +48,7 @@ class Desktop:
         exports = Path(args.exports)
         self._default = exports.parent.resolve() / exports.name
         self._export_root = None
-        self._export_names = {}
+        self._export_accounts = {}
         self._wechat_slot = self._pipeline.work_dir / "wechat-account.json"
         self._folders = []
         legacy_default = (
@@ -333,12 +333,12 @@ class Desktop:
         except (OSError, StickerApiError, ValueError) as error:
             return {"ok": False, "error": str(error)}
 
-    def _export_path(self, platform, account, name):
-        path = self._export_root / _EXPORT_PLATFORMS[platform] / account
+    def _export_path(self, platform, folder, account):
+        path = self._export_root / _EXPORT_PLATFORMS[platform] / folder
         if path.resolve() != path:
             raise OSError(f"无法写入导出目录：{path}")
         with self._lock:
-            self._export_names[path] = name
+            self._export_accounts[path] = account
         return path
 
     def _qq_account(self):
@@ -353,8 +353,8 @@ class Desktop:
             raise StickerApiError("qq_login_required")
         return account
 
-    def _qq_history(self):
-        return self._pipeline.work_dir / "qq-imports" / self._qq_account()
+    def _qq_history(self, account=None):
+        return self._pipeline.work_dir / "qq-imports" / (account or self._qq_account())
 
     def _imported_paths(self, target, files):
         try:
@@ -401,14 +401,14 @@ class Desktop:
                     (username or client.journal_namespace).encode()
                 ).hexdigest()[:16]
             )
-            path = self._export_path("wechat", account, username or account)
+            path = self._export_path("wechat", account, username)
             result = wechat_source.export_saved(
                 client,
                 path,
                 should_stop=self._stop.is_set,
                 on_progress=self._progress,
             )
-            return {**result, "folder": str(path)}
+            return {**result, "folder": str(path), "account": username}
 
         return self._start("export_wechat", 0, run)
 
@@ -419,19 +419,21 @@ class Desktop:
         with self._scan_lock:
             with self._lock:
                 local_folders = list(self._folders)
-                export_names = self._export_names.copy()
+                export_accounts = self._export_accounts.copy()
             root = self._export_root
             sections = {}
             scan_folders = []
             if root is not None:
                 sections[root] = {"path": str(root), "name": "导出", "depth": 0, "count": 0}
-                for name in _EXPORT_PLATFORMS.values():
+                for platform, name in _EXPORT_PLATFORMS.items():
                     parent = root / name
                     sections[parent] = {"path": str(parent), "name": name, "depth": 1, "count": 0}
-                    for folder, label in export_names.items():
+                    for folder, account in export_accounts.items():
                         if folder.parent == parent and folder.is_dir():
                             sections[folder] = {
-                                "path": str(folder), "name": label, "depth": 2, "count": 0,
+                                "path": str(folder), "name": account or folder.name,
+                                "depth": 2, "count": 0, "platform": platform,
+                                "account": account,
                             }
                             scan_folders.append((folder, (root, parent, folder)))
             for folder in local_folders:
@@ -659,14 +661,49 @@ class Desktop:
                 should_stop=self._stop.is_set,
                 on_progress=self._progress,
             )
-            return {**result, "folder": str(output)}
+            return {**result, "folder": str(output), "account": account}
 
         return self._start("export", 0, run)
 
-    def register(self, ids, target="wechat"):
-        """仅注册当前方向已显示的条目。"""
+    def register(self, ids, target="wechat", source_account=None, target_account=None):
+        """导入 library(target) 列出的条目。
+
+        同平台迁移时先导出来源账号，再切换到目标账号。两个账号均使用
+        后端返回的账号 ID。ids 为 None 时导入来源账号目录下的全部条目。
+        """
+        if target not in _EXPORT_PLATFORMS:
+            return {"ok": False, "error": "invalid_target"}
+        account_transfer = source_account is not None or target_account is not None
+        if account_transfer:
+            if not all(
+                isinstance(account, str) and account
+                for account in (source_account, target_account)
+            ):
+                return {"ok": False, "error": "invalid_transfer_accounts"}
+            if source_account == target_account:
+                return {"ok": False, "error": "same_transfer_account"}
+
         with self._lock:
-            files = self._files.get(target, {})
+            files = self._files[target]
+            if account_transfer:
+                root = self._export_root
+                if root is None:
+                    return {"ok": False, "error": "source_export_not_found"}
+                parent = root / _EXPORT_PLATFORMS[target]
+                source = next(
+                    (
+                        str(folder)
+                        for folder, account in self._export_accounts.items()
+                        if account == source_account and folder.parent == parent
+                    ),
+                    None,
+                )
+                if source is None:
+                    return {"ok": False, "error": "source_export_not_found"}
+                files = {
+                    key: item for key, item in files.items()
+                    if source in item["folders"]
+                }
             keys = list(files) if ids is None else list(dict.fromkeys(ids))
             if not keys or any(key not in files for key in keys):
                 return {"ok": False, "error": "请重新选择表情"}
@@ -678,21 +715,27 @@ class Desktop:
             self._progress(index, done, item)
 
         if target == "qq":
-            return self._start(
-                "register_qq",
-                len(paths),
-                lambda: self._qq_bridge.import_images(
+            def run_qq():
+                account = self._qq_account()
+                if target_account is not None and account != target_account:
+                    raise StickerApiError("target_account_changed")
+                return self._qq_bridge.import_images(
                     paths,
                     should_stop=self._stop.is_set,
                     on_progress=progress,
-                    history=self._qq_history(),
-                ),
-            )
+                    history=self._qq_history(account),
+                    expected_account=target_account,
+                )
+
+            return self._start("register_qq", len(paths), run_qq)
 
         def run():
             client = self._get_client()
-            if client._request("GET", "").get("authenticated") is not True:
+            session = self._wechat_connection(client)
+            if session["state"] != "succeeded":
                 return {"ok": False, "error": "wechat_login_required"}
+            if target_account is not None and session.get("account") != target_account:
+                raise StickerApiError("target_account_changed")
             entries = []
             for path in paths:
                 if self._stop.is_set():

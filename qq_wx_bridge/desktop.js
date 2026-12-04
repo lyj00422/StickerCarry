@@ -11,15 +11,22 @@ const folderButtons = new Map();
 const cardButtons = new Map();
 const sessions = { wechat: { state: 'checking' }, qq: { state: 'checking' } };
 
-const directions = {
-  wechat: { short: 'WX', target: '微信', read: '导出 QQ 收藏' },
-  qq: { short: 'QQ', target: 'QQ', read: '导出微信收藏' },
+const platforms = {
+  wechat: { short: 'WX', name: '微信', exportLabel: '导出微信收藏' },
+  qq: { short: 'QQ', name: 'QQ', exportLabel: '导出 QQ 收藏' },
+};
+const routes = {
+  wechat: { source: 'qq', target: 'wechat' },
+  'to-qq': { source: 'wechat', target: 'qq' },
+  'qq-to-qq': { source: 'qq', target: 'qq' },
+  'wechat-to-wechat': { source: 'wechat', target: 'wechat' },
 };
 const emptyLibrary = () => ({ folders: [], items: [] });
 let library = emptyLibrary();
 let items = [];
 let folder = null;
 let page = 0;
+let route = 'wechat';
 let target = 'wechat';
 let filter = 'all';
 let managing = false;
@@ -64,6 +71,9 @@ const errorMessages = {
   qq_favorites_unavailable: '当前 QQ 组件无法读写收藏表情',
   qq_login_required: '请先登录目标 QQ', qq_login_failed: 'QQ 登录失败，请重新连接',
   wechat_login_required: '请先登录目标微信',
+  target_account_changed: '目标账号已变化，请确认目标账号后重试。',
+  source_export_not_found: '请先导出来源账号的收藏。',
+  same_transfer_account: '请登录与来源不同的目标账号。',
   qq_add_rejected: 'QQ 拒绝收藏这张图片', qq_add_unconfirmed: '收藏列表尚未确认写入，任务已暂停',
   qq_list_failed: '读取 QQ 收藏列表失败', qq_timeout: '等待 QQ 响应超时',
   qq_export_image_unavailable: '下载 QQ 收藏原图失败，可以重新导出重试。',
@@ -138,9 +148,26 @@ function message(text, error = false) {
   el('message').parentElement.dataset.tone = error ? 'error' : 'neutral';
 }
 
+function isAccountTransfer() {
+  return routes[route].source === target;
+}
+
+function targetLogin() {
+  const session = sessions[target];
+  return session.state === 'succeeded' ? session.account : null;
+}
+
+function sourceAccount() {
+  return library.folders.find(item => item.path === folder)?.account;
+}
+
+function pendingImports() {
+  return library.items.filter(item => !item.imported && (!isAccountTransfer() || item.folders.includes(folder)));
+}
+
 function renderConnection(platform) {
   const session = sessions[platform];
-  const app = directions[platform].short;
+  const app = platforms[platform].short;
   const label = connectionLabels[session.state] || '未连接';
   const account = session.state === 'succeeded' ? session.account : '';
   if (platform === 'qq') setText('qq-account', 'QQ ' + (account || label));
@@ -157,6 +184,7 @@ function updateConnection(platform, status) {
   const previous = sessions[platform];
   sessions[platform] = { state: status.state, code: status.code, account: status.account };
   renderConnection(platform);
+  if (!el('workspace').hidden && isAccountTransfer() && platform === target) updateControls();
   return platform === target && previous.account !== status.account;
 }
 
@@ -195,9 +223,11 @@ function invalidateNavigation() {
   loginIntent = null;
 }
 
-function openDirection(platform, focus = el('folder-title')) {
+function openDirection(id, focus = el('folder-title')) {
   invalidateNavigation();
   clearFavoriteView();
+  const { source, target: platform } = routes[id];
+  route = id;
   target = platform;
   setFilter('all');
   library = emptyLibrary();
@@ -208,14 +238,20 @@ function openDirection(platform, focus = el('folder-title')) {
   loadFailed = false;
   loading = true;
 
-  const direction = directions[platform];
-  const source = platform === 'wechat' ? 'qq' : 'wechat';
-  setText('route-source', directions[source].short);
-  setText('route-target', direction.short);
+  const accountTransfer = isAccountTransfer();
+  setText('route-source', platforms[source].short);
+  setText('route-target', platforms[platform].short);
   el('route-source').dataset.platform = source;
   el('route-target').dataset.platform = platform;
-  el('direction-toggle').setAttribute('aria-label', `${directions[source].short} 到 ${direction.short}，切换导入方向`);
-  setText('export', direction.read);
+  const directionAction = accountTransfer ? '选择迁移方向' : '切换导入方向';
+  el('direction-toggle').title = directionAction;
+  el('direction-toggle').setAttribute('aria-label', `${platforms[source].short} 到 ${platforms[platform].short}，${directionAction}`);
+  setText('export', accountTransfer ? '导出当前账号收藏' : platforms[source].exportLabel);
+  el('transfer-accounts').hidden = !accountTransfer;
+  el('add').hidden = accountTransfer;
+  el('manage-favorites').hidden = accountTransfer;
+  el('qq-account').hidden = accountTransfer;
+  for (const key of Object.keys(platforms)) el(`${key}-connect`).hidden = accountTransfer && key !== platform;
   setFavoriteMode();
   showErrors([]);
   message('');
@@ -248,7 +284,7 @@ function openAccount(platform, trigger) {
     return;
   }
   accountDialogPlatform = platform;
-  setText('account-dialog-title', directions[platform].target + '账号');
+  setText('account-dialog-title', platforms[platform].name + '账号');
   setText('account-dialog-status', session.account || connectionLabels[session.state]);
   el('account-dialog').showModal();
 }
@@ -256,7 +292,7 @@ function openAccount(platform, trigger) {
 async function signIn(platform, onSuccess, trigger, refresh = false) {
   const current = ++loginGeneration;
   loginIntent = { platform, onSuccess, trigger };
-  const app = directions[platform].target;
+  const app = platforms[platform].name;
 
   const loginTimeout = 5 * 60 * 1000;
   let deadline = Date.now() + loginTimeout;
@@ -339,7 +375,21 @@ async function loadLibrary() {
   try {
     const next = await api().library(target);
     if (current !== navigation || request !== libraryRequest) return;
-    library = next;
+    if (isAccountTransfer()) {
+      const folders = next.folders.filter(item => item.platform === target && item.account);
+      const accounts = new Map(folders.map(item => [item.path, item.account]));
+      const destination = targetLogin();
+      const stickers = [];
+      for (const item of next.items) {
+        const source = item.folders.find(path => accounts.has(path));
+        if (source) stickers.push({ ...item, imported: Boolean(
+          destination && destination !== accounts.get(source) && item.imported
+        ) });
+      }
+      library = { folders, items: stickers };
+    } else {
+      library = next;
+    }
     previewCache.clear();
     const available = new Set(library.items.filter(item => !item.imported).map(item => item.id));
     for (const id of selection) {
@@ -363,9 +413,21 @@ async function loadLibrary() {
 
 function updateControls() {
   const locked = busy || loading;
+  const accountTransfer = isAccountTransfer();
+  let canImport = true;
+  if (accountTransfer) {
+    const source = sourceAccount();
+    const destination = source ? targetLogin() : null;
+    const onSource = Boolean(source && source === destination);
+    canImport = Boolean(source && destination && !onSource);
+    setText('transfer-source', `来源账号 · ${source || '待导出'}`);
+    setText('transfer-target', `目标账号 · ${onSource ? '待切换' : destination || '待登录'}`);
+    setText('switch-target', destination ? '切换目标账号' : '登录目标账号');
+    el('switch-target').disabled = locked || !source;
+  }
   setText('selection', selection.size ? `已选 ${selection.size} 张` : '');
-  el('register').disabled = locked || !selection.size;
-  el('register-all').disabled = locked || folder === null || !library.items.some(item => !item.imported);
+  el('register').disabled = locked || !canImport || !selection.size;
+  el('register-all').disabled = locked || !canImport || folder === null || !pendingImports().length;
   el('select-folder').disabled = locked || !items.some(item => !item.imported);
   el('clear').disabled = !selection.size;
   el('export').disabled = locked || favoritesLoading || managing;
@@ -384,7 +446,9 @@ function updateEmptyState() {
   } else if (loadFailed) {
     setText('empty-title', '无法读取表情库');
   } else if (folder === null) {
-    setText('empty-title', '可直接导出收藏，或从左侧选择文件夹。');
+    setText('empty-title', isAccountTransfer()
+      ? '先导出来源账号的收藏，再登录另一个账号导入。'
+      : '可直接导出收藏，或从左侧选择文件夹。');
   } else if (filter !== 'all') {
     setText('empty-title', filter === 'imported' ? '暂无已导入表情' : '暂无待导入表情');
   } else {
@@ -393,7 +457,7 @@ function updateEmptyState() {
 }
 
 function renderFolders() {
-  const folders = [{ path: '', name: '全部表情' }, ...library.folders];
+  const folders = isAccountTransfer() ? library.folders : [{ path: '', name: '全部表情' }, ...library.folders];
   folderButtons.clear();
   const buttons = folders.map(item => {
     const button = document.createElement('button');
@@ -414,6 +478,7 @@ function renderFolders() {
       if (managing && !leaveDraft()) return;
       clearFavoriteView();
       if (folder === item.path) { renderGrid(); return; }
+      if (isAccountTransfer()) selection.clear();
       folderButtons.get(folder)?.setAttribute('aria-current', 'false');
       folder = item.path;
       page = 0;
@@ -544,6 +609,13 @@ function refreshLibrary() {
 
 async function run(kind, ids) {
   if (busy) return;
+  const registerArgs = [ids, target];
+  if (kind === 'register' && isAccountTransfer()) {
+    const source = sourceAccount();
+    const destination = targetLogin();
+    if (!source || !destination || source === destination) return;
+    registerArgs.push(source, destination);
+  }
   busy = true;
   updateControls();
   showErrors([]);
@@ -561,7 +633,7 @@ async function run(kind, ids) {
     if (kind === 'export') start = await api().export_qq();
     else if (kind === 'favorites') start = await api().apply_favorite_changes(target, savedFavorites.revision, favoriteDraft.map(item => item.id));
     else if (kind === 'export_wechat') start = await api().export_wechat();
-    else start = await api().register(ids, target);
+    else start = await api().register(...registerArgs);
     if (!start.ok) throw new Error(describe(start.error));
     while (true) {
       const task = await api().task();
@@ -624,6 +696,10 @@ async function finishTask(kind, task) {
     return;
   }
   if (result.folder) {
+    if (isAccountTransfer() && !result.account) {
+      throw new Error('暂时无法识别来源账号，请重新登录后导出。');
+    }
+    if (isAccountTransfer() && folder !== result.folder) selection.clear();
     folder = result.folder;
     page = 0;
   }
@@ -823,7 +899,7 @@ function renderFavorites(focusId) {
   favoriteObserver.disconnect();
   el('favorites-context-delete').hidden = true;
   const platform = favoritesPlatform;
-  const app = directions[platform].target;
+  const app = platforms[platform].name;
   setText('folder-title', `${app}收藏管理`);
   setText('favorites-apply', `应用修改到 ${app}`);
   const tiles = favoriteDraft.map((item, index) => {
@@ -944,7 +1020,7 @@ el('manage-favorites').addEventListener('click', event => {
 el('favorites-apply').addEventListener('click', () => {
   if (!managing || !favoritesDirty()) return;
   const removed = savedFavorites.items.length - favoriteDraft.length;
-  if (removed && !window.confirm(`应用修改并从当前${directions[target].target}账号删除 ${removed} 张收藏表情？`)) return;
+  if (removed && !window.confirm(`应用修改并从当前${platforms[target].name}账号删除 ${removed} 张收藏表情？`)) return;
   void run('favorites');
 });
 el('favorites-delete').addEventListener('click', removeSelectedFavorites);
@@ -973,6 +1049,7 @@ el('favorites-position').addEventListener('keydown', event => {
   if (event.key === 'Enter') el('favorites-move').click();
 });
 el('qq-account').addEventListener('click', event => openAccount('qq', event.currentTarget));
+el('switch-target').addEventListener('click', event => openAccount(target, event.currentTarget));
 el('logout').addEventListener('click', async event => {
   const platform = accountDialogPlatform;
   const button = event.currentTarget;
@@ -985,11 +1062,11 @@ el('logout').addEventListener('click', async event => {
     updateConnection(platform, { state: 'idle' });
     if (platform === target) {
       clearFavoriteView();
-      selection.clear();
+      if (!isAccountTransfer()) selection.clear();
       await loadLibrary();
     }
     el('account-dialog').close();
-    message('已退出' + directions[platform].target + '登录。');
+    message('已退出' + platforms[platform].name + '登录。');
   } catch (error) {
     setText('account-dialog-status', describe(error.message));
   } finally {
@@ -997,8 +1074,7 @@ el('logout').addEventListener('click', async event => {
   }
 });
 
-el('wechat').addEventListener('click', () => openDirection('wechat'));
-el('to-qq').addEventListener('click', () => openDirection('qq'));
+for (const id of Object.keys(routes)) el(id).addEventListener('click', () => openDirection(id));
 for (const platform of Object.keys(sessions)) {
   el(`${platform}-connect`).addEventListener('click', event => openAccount(platform, event.currentTarget));
 }
@@ -1010,10 +1086,11 @@ el('home').addEventListener('click', () => {
   if (managing && !leaveDraft()) return;
   clearFavoriteView();
   invalidateNavigation();
-  showScreen('welcome', el(target === 'wechat' ? 'wechat' : 'to-qq'));
+  showScreen('welcome', el(route));
 });
 el('direction-toggle').addEventListener('click', event => {
-  if (!managing || leaveDraft()) openDirection(target === 'wechat' ? 'qq' : 'wechat', event.currentTarget);
+  if (isAccountTransfer()) el('home').click();
+  else if (!managing || leaveDraft()) openDirection(target === 'wechat' ? 'to-qq' : 'wechat', event.currentTarget);
 });
 el('add').addEventListener('click', pick);
 el('reload').addEventListener('click', () => {
@@ -1021,15 +1098,19 @@ el('reload').addEventListener('click', () => {
   else if (!busy && leaveDraft()) void loadFavorites(target);
 });
 el('export').addEventListener('click', event => {
-  const source = target === 'wechat' ? 'qq' : 'wechat';
+  const source = routes[route].source;
   signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), event.currentTarget);
 });
 el('register').addEventListener('click', () => {
   if (selection.size) void run('register', [...selection]);
 });
 el('register-all').addEventListener('click', () => {
-  const pending = library.items.filter(item => !item.imported).map(item => item.id);
-  if (pending.length && window.confirm(`将库中待导入的 ${pending.length} 张表情导入${directions[target].target}？`)) {
+  const pending = pendingImports().map(item => item.id);
+  const accountTransfer = isAccountTransfer();
+  const scope = accountTransfer ? '来源账号中' : '库中';
+  const app = platforms[target].name;
+  const destination = accountTransfer ? `${app}账号 ${targetLogin()}` : app;
+  if (pending.length && window.confirm(`将${scope}待导入的 ${pending.length} 张表情导入${destination}？`)) {
     void run('register', pending);
   }
 });
@@ -1065,8 +1146,7 @@ el('clear').addEventListener('click', () => {
   if (moveFocus) (el('select-folder').disabled ? el('grid-wrap') : el('select-folder')).focus();
 });
 window.addEventListener('pywebviewready', () => {
-  el('wechat').disabled = false;
-  el('to-qq').disabled = false;
+  for (const id of Object.keys(routes)) el(id).disabled = false;
   setText('bridge-status', '');
   for (const platform of Object.keys(sessions)) void watchConnection(platform);
 }, { once: true });

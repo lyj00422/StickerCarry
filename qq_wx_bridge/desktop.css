@@ -166,8 +166,9 @@ button:active:not(:disabled) { filter: brightness(.94); }
 .direction [data-platform=qq] { color: var(--accent); }
 .direction [data-platform=wechat] { color: #167348; }
 .direction-arrow { color: var(--muted); font-weight: 400; }
-.source { display: grid; align-content: start; gap: .4rem; min-width: 0; }
+.source { display: grid; align-content: start; align-items: start; gap: .4rem; min-width: 0; }
 #export { min-width: 0; font-weight: 600; }
+#transfer-accounts { display: grid; gap: .4rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 .icon-button {
   display: inline-grid;
   place-items: center;

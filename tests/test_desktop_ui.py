@@ -211,7 +211,10 @@ class DesktopUiTests(unittest.TestCase):
     def test_direction_source_controls_and_window_layout(self):
         page = self.page
         expect(page.get_by_role("banner")).to_have_count(0)
-        expect(page.locator("#welcome").get_by_role("button")).to_have_count(2)
+        welcome = page.locator("#welcome")
+        expect(welcome.get_by_role("button")).to_have_count(4)
+        for name in ("QQ 到 微信", "微信 到 QQ", "QQ 到 QQ", "微信 到 微信"):
+            expect(welcome.get_by_role("button", name=name, exact=True)).to_be_visible()
         expect(page.locator("#welcome .sticker-stack span")).to_have_text(["🐧", "✨", "😊"])
         expect(page.locator("#welcome")).not_to_have_css("background-image", "none")
         self.enter("#wechat")
@@ -361,6 +364,102 @@ class DesktopUiTests(unittest.TestCase):
         page.locator("#direction-toggle").click()
         page.locator("#manage-favorites").click()
         expect(page.locator("#folder-title")).to_have_text("QQ收藏管理")
+        self.assertEqual(self.errors, [])
+
+    def test_same_platform_routes_keep_source_selection_after_target_login(self):
+        page = self.page
+        for platform, account_from, account_to, short in (
+            ("qq", "12345", "67890", "QQ"),
+            ("wechat", "wxid_source", "wxid_target", "WX"),
+        ):
+            with self.subTest(platform=platform):
+                page.evaluate("""([platform, source]) => {
+                    const bridge = pywebview.api;
+                    const path = 'exports/source';
+                    const another = 'exports/another';
+                    let exported = false;
+                    let confirmed = [];
+                    mock.calls = [];
+                    mock.sessions[platform] = { state: 'succeeded', account: source };
+                    bridge.library = async () => ({
+                        folders: [
+                            ...(exported ? [{ path, name: source, account: source, platform }] : []),
+                            { path: another, name: '另一个来源', account: 'another', platform },
+                            { path: 'daily', name: '本地文件夹' },
+                        ],
+                        items: [
+                            ...(exported ? [1, 2].map(id => ({
+                                id, name: `来源表情 ${id}.png`, folders: [path],
+                                imported: mock.sessions[platform].account === source || confirmed.includes(id),
+                            })) : []),
+                            { id: 3, name: '其他账号表情.png', folders: [another] },
+                            { id: 4, name: '本地表情.png', folders: ['daily'] },
+                        ],
+                    });
+                    bridge['export_' + platform] = async () => {
+                        exported = true;
+                        mock.task = { running: false, result: {
+                            account: source, folder: path, copied: 2, reused: 0, failed: [],
+                            exported: 2, total: 2, skipped: [],
+                        } };
+                        return { ok: true };
+                    };
+                    bridge.register = async (...args) => {
+                        mock.calls.push(['register', ...args]);
+                        const [ids] = args;
+                        confirmed = ids;
+                        mock.task = { running: false, confirmed_ids: ids, result: {
+                            ok: true, status: 'done', total: ids.length, done: ids.length, results: [],
+                        } };
+                        return { ok: true };
+                    };
+                }""", [platform, account_from])
+                route = f"#{platform}-to-{platform}"
+                self.enter(route)
+                expect(page.locator("#direction-toggle")).to_have_text(f"{short} → {short}")
+                expect(page.locator("#manage-favorites")).to_be_hidden()
+                expect(page.locator("#add")).to_be_hidden()
+                expect(page.locator("#register")).to_be_disabled()
+                page.locator("#export").click()
+                expect(page.locator("#transfer-source")).to_have_text(f"来源账号 · {account_from}")
+                expect(page.locator("#transfer-target")).to_have_text("目标账号 · 待切换")
+                expect(page.locator("#grid .card")).to_have_count(2)
+                expect(page.locator("#folders button")).to_have_text([account_from, "另一个来源"])
+                page.get_by_role("button", name="来源表情 1.png").click()
+                expect(page.locator("#register")).to_be_disabled()
+                expect(page.locator("#register-all")).to_be_disabled()
+
+                page.locator("#switch-target").click()
+                expect(page.locator("#account-dialog-status")).to_have_text(account_from)
+                page.locator("#logout").click()
+                expect(page.locator("#switch-target")).to_have_text("登录目标账号")
+                page.evaluate("""async platform => {
+                    mock.sessions[platform] = {
+                        state: 'awaiting_scan', qr: 'target', image: await pywebview.api.thumbnail(0),
+                    };
+                }""", platform)
+                page.locator("#switch-target").click()
+                expect(page.locator("#sign-in")).to_be_visible()
+                page.evaluate("""([platform, account]) => {
+                    mock.sessions[platform] = { state: 'succeeded', account };
+                }""", [platform, account_to])
+                expect(page.locator("#transfer-target")).to_have_text(f"目标账号 · {account_to}")
+                expect(page.locator("#selection")).to_have_text("已选 1 张")
+                if platform == "qq":
+                    page.locator("#register").click()
+                    expected_ids = [1]
+                else:
+                    page.once("dialog", lambda dialog: dialog.accept())
+                    page.locator("#register-all").click()
+                    expected_ids = [1, 2]
+                count = len(expected_ids)
+                expect(page.locator("#message")).to_contain_text(f"已确认 {count} / {count} 张")
+                self.assertEqual(page.evaluate("mock.calls"), [
+                    ["logout", platform],
+                    ["register", expected_ids, platform, account_from, account_to],
+                ])
+                page.locator("#home").click()
+                expect(page.locator(route)).to_be_focused()
         self.assertEqual(self.errors, [])
 
     def test_account_status_stays_visible_in_the_workspace(self):

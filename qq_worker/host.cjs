@@ -129,7 +129,10 @@ async function deleteFavorites({ account: expectedAccount, original, ids }) {
   return { ok: true };
 }
 
-async function addFavorite(path) {
+async function addFavorite({ path, account: expectedAccount }) {
+  if (expectedAccount !== undefined && expectedAccount !== account) {
+    throw failure('target_account_changed');
+  }
   if (typeof path !== 'string' || !isAbsolute(path)) throw failure('qq_invalid_file');
   const bytes = await readFile(path);
   if (!bytes.length || bytes.length > 16 * 1024 * 1024) throw failure('qq_invalid_file');
@@ -163,7 +166,7 @@ async function handle(method, params) {
   if (method === 'list') return listFavorites();
   if (method === 'reorder') return reorderFavorites(params);
   if (method === 'delete') return deleteFavorites(params);
-  if (method === 'add') return addFavorite(params.path);
+  if (method === 'add') return addFavorite(params);
   throw failure('qq_unknown_method');
 }
 
