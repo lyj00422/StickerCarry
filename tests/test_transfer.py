@@ -5,9 +5,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 from PIL import Image
 
+from qq_wx_bridge import douyin_source, external_source
 from qq_wx_bridge.cli import build_parser
 from qq_wx_bridge.desktop import Desktop
 from qq_wx_bridge.qq_bridge import QQBridge, import_images
@@ -88,6 +90,128 @@ class FakeWechatRegistration(_StickerOperations):
 
 
 class TransferTests(unittest.TestCase):
+    def test_douyin_export_reads_only_the_signed_in_collection_and_prefers_original(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            gif = sample(root / "sample.gif")
+            image = sample(root / "sample.png")
+            cdn = "https://p3.douyinpic.com/"
+            first = {"resources": [{"stickers": [{
+                "id_str": "gif", "animate_url": {"url_list": [cdn + "thumb", cdn + "origin"]},
+                "static_url": {"url_list": [cdn + "poster"]},
+            }]}], "has_more": True, "next_cursor": 2}
+            second = {"resources": [{"stickers": [{
+                "id_str": "image", "static_url": {"url_list": [cdn + "still"]},
+            }]}], "has_more": False}
+            replies = [
+                {"status_code": 0}, *[
+                    {"status_code": 0, "custom_sticker_page_list": page}
+                    for page in (first, second)
+                ],
+            ]
+            with patch.object(douyin_source.requests, "Session") as session, patch.object(
+                external_source, "_download_douyin_image", side_effect=[gif, image]
+            ) as download:
+                client = session.return_value.__enter__.return_value
+                client.get.side_effect = [
+                    Mock(status_code=200, **{"json.return_value": payload}) for payload in replies
+                ]
+                result = external_source.collect(
+                    "douyin", root / "export", cookie="sessionid=fixture",
+                    should_stop=lambda: False, on_progress=Mock(),
+                )
+            self.assertEqual((result["added"], result["failed"]), (2, []))
+            self.assertEqual({p.read_bytes() for p in (root / "export").iterdir()}, {gif, image})
+            self.assertEqual([call.args[0] for call in download.call_args_list], [cdn + "origin", cdn + "still"])
+            queries = [call.args[0] for call in client.get.call_args_list]
+            self.assertIn("profile/self/", queries[0])
+            self.assertIn("scenes=CUSTOM_STICKER_PAGE", queries[1])
+            self.assertIn("custom_cursor=2", queries[2])
+            client.cookies.set.assert_any_call("sessionid", "fixture", domain=".douyin.com")
+
+    def test_xhs_backup_imports_only_the_native_expressions_in_exporter_manifests(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            gif = sample(root / "original.gif")
+            image = sample(root / "attachment.png")
+            native = "https://example.invalid/expression"
+            photo = "https://example.invalid/photo"
+            data = {
+                "exporter": "XHS_DM_EXPORT_ASSISTANT 1.9.0",
+                "schemaVersion": 1,
+                "messages": [
+                    {"kind": "large-expression", "emojis": [
+                        {"role": "expression", "url": native, "alt": "[表情]"},
+                        {"role": "expression", "url": "missing"},
+                    ]},
+                    {"images": [{"url": photo}], "emojis": [{"url": photo, "inline": True}]},
+                ],
+            }
+            catalog = {
+                native: {"status": "success", "path": "images/sticker.gif"},
+                photo: {"status": "success", "path": "images/photo.png"},
+            }
+            backup = root / "backup"
+            (backup / "images").mkdir(parents=True)
+            (backup / "messages.json").write_text(json.dumps(data), encoding="utf-8")
+            (backup / "media-catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
+            (backup / "images" / "sticker.gif").write_bytes(gif)
+            (backup / "images" / "photo.png").write_bytes(image)
+            zip_path = root / "archive.zip"
+            with ZipFile(zip_path, "w") as archive:
+                archive.write(backup / "messages.json", "messages.json")
+                archive.writestr("media-results.json", json.dumps({
+                    "resources": [{"url": url, **record} for url, record in catalog.items()],
+                }))
+                archive.write(backup / "images" / "sticker.gif", "images/sticker.gif")
+                archive.write(backup / "images" / "photo.png", "images/photo.png")
+            result = external_source.collect(
+                "xiaohongshu", root / "export", paths=(backup, zip_path),
+                should_stop=lambda: False, on_progress=Mock(),
+            )
+            self.assertEqual((result["added"], result["reused"]), (1, 1))
+            self.assertEqual([item["error"] for item in result["failed"]], ["xhs_sticker_not_saved"] * 2)
+            self.assertEqual([path.read_bytes() for path in (root / "export").iterdir()], [gif])
+
+    def test_external_zip_stickers_are_selectable_for_both_destination_accounts(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            gif = sample(root / "source.gif")
+            source_zip = root / "stickers.zip"
+            with ZipFile(source_zip, "w") as archive:
+                archive.writestr("../escaped.gif", gif)
+                archive.writestr("duplicate/image.gif", gif)
+            desktop = Desktop(build_parser().parse_args([
+                "desktop", "--work-dir", str(root / "work"),
+                "--exports", str(root / "exports"),
+            ]))
+            desktop._window = Mock()
+            desktop._window.create_file_dialog.return_value = [str(source_zip)]
+            qq = FakeQQ(account="67890")
+            desktop._qq_bridge.connection = Mock(return_value={"state": "succeeded", "account": qq.account})
+            desktop._qq_bridge.request = qq.request
+            self.addCleanup(desktop._qq_bridge.close)
+            wx = FakeWechatRegistration("wxid_target")
+            desktop._client = wx
+            with desktop._export_session():
+                self.assertTrue(desktop.import_external("local", "files")["ok"])
+                desktop._worker.join(5)
+                result = desktop.task()["result"]
+                self.assertEqual((result["added"], result["reused"]), (1, 1))
+                self.assertFalse((Path(result["folder"]).parent / "escaped.gif").exists())
+                for target, account in (("qq", qq.account), ("wechat", "wxid_target")):
+                    with self.subTest(target=target):
+                        library = desktop.library(target)
+                        self.assertEqual([folder["name"] for folder in library["folders"] if folder.get("external")], ["本地表情"])
+                        self.assertEqual(len(library["items"]), 1)
+                        self.assertTrue(desktop.register(
+                            [library["items"][0]["id"]], target, target_account=account
+                        )["ok"])
+                        desktop._worker.join(5)
+                        self.assertTrue(desktop.task()["result"]["ok"])
+                self.assertEqual(qq.writes, [gif])
+                self.assertIn(("POST", "/custom-stickers"), wx.requests)
+
     @unittest.skipUnless(os.name == "nt", "Windows file sharing")
     def test_qq_import_continues_when_qq_holds_staged_images_open(self):
         with tempfile.TemporaryDirectory() as root:

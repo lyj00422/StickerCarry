@@ -12,11 +12,12 @@ import uuid
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
+from zipfile import ZipFile
 
 from PIL import Image, ImageOps
 
-from . import media, qq_bridge, qq_source, wechat_source
+from . import external_source, media, qq_bridge, qq_source, telegram_stickers, wechat_source
 from .qq_bridge import QQBridge
 from .pipeline import Pipeline
 from .sticker_api import (
@@ -37,6 +38,7 @@ _ACTIVE_LOGIN = {
     "reconnecting",
 }
 _EXPORT_PLATFORMS = {"qq": "QQ", "wechat": "微信"}
+_EXTERNAL_DIR = "外部来源"
 
 
 class Desktop:
@@ -85,7 +87,7 @@ class Desktop:
         )
         runtime = args.qq_runtime_dir or app_dir / "runtime" / "qq"
         self._qq_bridge = QQBridge(runtime, state)
-        self._files = {"wechat": {}, "qq": {}}
+        self._files = {"wechat": {}, "qq": {}, "telegram": {}}
         self._favorites = {}
         self._favorite_previews = {}
         self._lock = threading.Lock()
@@ -282,6 +284,99 @@ class Desktop:
             self._save_folders()
         return {"ok": True, "path": str(path)}
 
+    def import_external(self, source, mode, secret="", link=""):
+        """读取外部表情并加入临时表情库。"""
+        if source not in external_source.NAMES or mode not in {"files", "folder", "collection", "pack"}:
+            return {"ok": False, "error": "source_invalid"}
+        paths = ()
+        cookie = token = pack = ""
+        if mode == "collection":
+            if source != "douyin" or not isinstance(secret, str) or not secret.strip():
+                return {"ok": False, "error": "douyin_login_required"}
+            if "\r" in secret or "\n" in secret:
+                return {"ok": False, "error": "douyin_login_required"}
+            cookie = secret
+        elif mode == "pack":
+            if source != "telegram":
+                return {"ok": False, "error": "source_invalid"}
+            try:
+                pack = telegram_stickers.pack_name(link)
+                telegram_stickers.validate_token(secret)
+            except StickerApiError as error:
+                return {"ok": False, "error": str(error)}
+            token = secret
+        else:
+            import webview
+
+            if mode == "folder":
+                selected = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+            else:
+                file_type = (
+                    "小红书私信备份 (*.zip)" if source == "xiaohongshu"
+                    else "图片和 ZIP (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.zip)"
+                )
+                selected = self._window.create_file_dialog(
+                    webview.FileDialog.OPEN, allow_multiple=True,
+                    file_types=(file_type,),
+                )
+            if not selected:
+                return {"cancelled": True}
+            paths = tuple(Path(path).resolve() for path in selected)
+
+        def run():
+            output = self._export_root / _EXTERNAL_DIR / source
+            if pack:
+                output /= pack.lower()
+            if output.resolve() != output:
+                raise StickerApiError("source_write_failed")
+            result = external_source.collect(
+                source, output, paths=paths, cookie=cookie, token=token, pack=pack,
+                should_stop=self._stop.is_set, on_progress=self._progress,
+            )
+            return {**result, "folder": str(output)} if result["ok"] else result
+
+        return self._start("external", 0, run)
+
+    def save_telegram_pack(self, folder):
+        """将已读取的 Telegram 贴纸另存为 ZIP。"""
+        root = self._export_root
+        if root is None or not isinstance(folder, str):
+            return {"ok": False, "error": "telegram_pack_not_found"}
+        source = Path(folder)
+        if (source.parent != root / _EXTERNAL_DIR / "telegram"
+                or source.resolve() != source or not source.is_dir()):
+            return {"ok": False, "error": "telegram_pack_not_found"}
+
+        import webview
+
+        selected = self._window.create_file_dialog(
+            webview.FileDialog.SAVE, save_filename=f"{source.name}.zip",
+            file_types=("ZIP 压缩包 (*.zip)",),
+        )
+        if not selected:
+            return {"cancelled": True}
+        output = Path(selected[0]).resolve()
+        if output.suffix.lower() != ".zip" or output.is_relative_to(root):
+            return {"ok": False, "error": "telegram_zip_path_invalid"}
+
+        def run():
+            images = sorted(path for path in source.iterdir()
+                            if path.suffix in {".webp", ".png"} and path.is_file()
+                            and not path.is_symlink())
+            if not images:
+                raise StickerApiError("telegram_pack_no_files")
+            with TemporaryDirectory(prefix="stickers-", dir=output.parent) as directory:
+                temporary = Path(directory) / "pack.zip"
+                with ZipFile(temporary, "w") as archive:
+                    for image in images:
+                        if self._stop.is_set():
+                            return {"ok": False, "status": "cancelled"}
+                        archive.write(image, image.name)
+                temporary.replace(output)
+            return {"ok": True, "done": len(images), "path": str(output)}
+
+        return self._start("save_telegram_pack", 0, run)
+
     def login_qq(self, start=False, known_qr=None):
         try:
             return self._qq_bridge.login(start, known_qr)
@@ -293,7 +388,7 @@ class Desktop:
 
     def connection(self, platform):
         """读取会话状态，后台轮询不启动扫码也不返回二维码。"""
-        if platform not in self._files:
+        if platform not in _EXPORT_PLATFORMS:
             raise ValueError("invalid_target")
         try:
             if platform == "qq":
@@ -306,7 +401,7 @@ class Desktop:
             return {"state": "error", "code": code}
 
     def logout(self, platform):
-        if platform not in self._files:
+        if platform not in _EXPORT_PLATFORMS:
             raise ValueError("invalid_target")
         try:
             with self._lock:
@@ -357,6 +452,8 @@ class Desktop:
         return self._pipeline.work_dir / "qq-imports" / (account or self._qq_account())
 
     def _imported_paths(self, target, files):
+        if target == "telegram":
+            return set()
         try:
             if target == "qq":
                 history = self._qq_history()
@@ -436,6 +533,21 @@ class Desktop:
                                 "account": account,
                             }
                             scan_folders.append((folder, (root, parent, folder)))
+                for source, name in external_source.NAMES.items():
+                    folder = root / _EXTERNAL_DIR / source
+                    if folder.is_dir() and folder.resolve() == folder:
+                        sections[folder] = {
+                            "path": str(folder), "name": name, "count": 0,
+                            "external": True, "source": source,
+                        }
+                        scan_folders.append((folder, (folder,)))
+                        if source == "telegram":
+                            for pack in sorted(folder.iterdir()):
+                                if pack.is_dir() and pack.resolve() == pack:
+                                    sections[pack] = {
+                                        "path": str(pack), "name": pack.name, "count": 0,
+                                        "external": True, "source": source, "depth": 1,
+                                    }
             for folder in local_folders:
                 if root is not None and folder.is_relative_to(root):
                     continue
@@ -447,13 +559,17 @@ class Desktop:
             files = {}
             for folder, ancestors in scan_folders:
                 for path in media.scan_images(folder, include_wxgf=target == "qq"):
-                    if root is not None and len(ancestors) == 1 and path.is_relative_to(root):
+                    if folder in local_folders and root is not None and path.is_relative_to(root):
                         continue
                     item_id = path.as_uri()
                     entry = files.setdefault(item_id, {"path": path, "folders": []})
                     for ancestor in ancestors:
                         entry["folders"].append(str(ancestor))
                         sections[ancestor]["count"] += 1
+                    parent = path.parent
+                    if parent != folder and parent in sections and sections[parent].get("external"):
+                        entry["folders"].append(str(parent))
+                        sections[parent]["count"] += 1
             with self._lock:
                 self._files[target] = files
             imported = self._imported_paths(target, files)
@@ -670,10 +786,13 @@ class Desktop:
 
         同平台迁移时先导出来源账号，再切换到目标账号。两个账号均使用
         后端返回的账号 ID。ids 为 None 时导入来源账号目录下的全部条目。
+        外部来源可只传目标账号，以防止写入其他登录账号。
         """
         if target not in _EXPORT_PLATFORMS:
             return {"ok": False, "error": "invalid_target"}
-        account_transfer = source_account is not None or target_account is not None
+        account_transfer = source_account is not None
+        if target_account is not None and not (isinstance(target_account, str) and target_account):
+            return {"ok": False, "error": "invalid_transfer_accounts"}
         if account_transfer:
             if not all(
                 isinstance(account, str) and account
@@ -752,6 +871,24 @@ class Desktop:
 
         return self._start("register", len(paths), run)
 
+    def create_telegram_pack(self, ids, token, owner, title):
+        """Create a Telegram pack from selected library items."""
+        if not isinstance(ids, list) or not 1 <= len(ids) <= telegram_stickers.MAX_SET_SIZE:
+            return {"ok": False, "error": "telegram_selection_limit"}
+        with self._lock:
+            files = self._files["telegram"]
+            if any(not isinstance(key, str) or key not in files for key in ids):
+                return {"ok": False, "error": "请重新选择表情"}
+            paths = [files[key]["path"] for key in dict.fromkeys(ids)]
+
+        def run():
+            return telegram_stickers.create_pack(
+                paths, token, owner, title,
+                should_stop=self._stop.is_set, on_progress=self._progress,
+            )
+
+        return self._start("telegram_pack", len(paths), run)
+
     def task(self):
         """返回后台任务状态。"""
         with self._lock:
@@ -768,7 +905,8 @@ def _desktop_html():
     for name in ("desktop.css", "desktop.js"):
         asset = Path(__file__).with_name(name).read_text(encoding="utf-8")
         template = template.replace(f"/* {name} */", asset, 1)
-    return template
+    icons = Path(__file__).with_name("platform-icons.svg").read_text(encoding="utf-8")
+    return template.replace("<!-- platform-icons.svg -->", icons, 1)
 
 
 def launch(args):

@@ -2,7 +2,8 @@
 
 **给 QQ 和微信的表情搬个家，也给积了很久的收藏做次整理。**
 
-- **表情搬家：** QQ ↔ 微信双向迁移。先预览、再挑选，可以批量导入收藏，也能从本地文件夹导入。
+- **表情搬家：** QQ ↔ 微信双向迁移，也支持同平台两个账号之间复制收藏。先预览、再挑选，可以批量导入收藏。
+- **外部表情：** 从抖音收藏、小红书私信表情备份、Telegram 表情包、本地图片或 ZIP 添加表情，再导入 QQ 或微信。也可以用这些图片或 QQ、微信收藏创建 Telegram 表情包。
 - **表情整理：** 直接拖动表情调整顺序，多选后一批删除。把常用的放前面、清掉重复或不常用的，不必逐张处理，也不用先搬家。
 
 **[下载 Windows 版](https://github.com/lyj00422/WeChat-QQ-sticker/releases/latest)** · Windows 10 / 11 x64
@@ -28,9 +29,28 @@
 <details>
 <summary>查看启动页：选择迁移方向</summary>
 
-![启动页有「QQ → 微信」和「微信 → QQ」两个方向入口。](docs/images/direction-picker.png)
+![启动页用红色实线和灰色虚线标注五个平台之间的迁移方向。](docs/images/direction-picker.png)
 
 </details>
+
+## 外部表情导入 QQ 或微信
+
+在首页点击指向 QQ 或微信的红色箭头。抖音、小红书和 Telegram 的箭头会打开对应的读取界面。进入工作区后，也可用「添加其他表情来源」读取本地图片或 ZIP。
+
+- **抖音收藏表情**可用已登录的抖音网页请求 Cookie 读取。可在浏览器开发者工具的「网络」中，从发往 `www.douyin.com` 的请求里复制请求标头 `Cookie` 的值。Cookie 只用于本次读取。也可以选择 [OhMyMeme](https://github.com/OhMyMeme/OhMyMeme) 或[抖音私信表情包导出器](https://greasyfork.org/scripts/580229)保存的表情文件。
+- **小红书私信表情**请先用[小红书私信导出助手](https://github.com/Takami-You/xhs-dm-exporter)备份一段会话，再选择它生成的 ZIP 或完整备份文件夹。应用只读取备份标记为原生大表情的本地附件。
+- **Telegram 表情包**可在首页选「Telegram → QQ」或「Telegram → 微信」，输入 `t.me/addstickers/…` 或 `t.me/addemoji/…` 链接和自己的 Bot Token 读取静态贴纸。读取后可以导入目标账号，也可以点「保存表情包 ZIP」将原图保存到本机。
+- **本地表情**可多选 PNG、JPEG、GIF、WebP 图片和 ZIP，也可以选择图片文件夹。ZIP 可以包含子目录。
+
+添加后可切换来源文件夹，也可在「全部表情」里跨来源选图。登录目标账号后，点「导入选中」或「导入剩余」。原件暂存在应用本次的导出目录。微信对动画 WebP 的导入有限制，此类动图可以选择导出工具生成的 GIF。
+
+## 创建 Telegram 表情包
+
+1. 在 Telegram 中通过 `@BotFather` 创建机器人并获取 Bot Token，再用目标账号打开这个机器人，发送 `/start`。
+2. 在首页点击指向 Telegram 的红色箭头。导出来源表情或通过「添加其他表情来源」选图。选中 1 至 50 张图片，再点「用选中表情建包」。
+3. 填写目标 Telegram 账号的数字用户 ID、表情包名称和 Bot Token。创建成功后，复制界面中的链接，在 Telegram 中打开并添加表情包。
+
+应用只处理静态贴纸。上传时会将图片转换成 Telegram 所需的 WebP，跳过动画和视频贴纸，并在任务结果中列出跳过项。读取和创建均需连接 Telegram Bot API，Bot Token 仅用于当前任务。
 
 ## 表情整理：拖动排序、批量删除
 

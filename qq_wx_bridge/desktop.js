@@ -14,12 +14,32 @@ const sessions = { wechat: { state: 'checking' }, qq: { state: 'checking' } };
 const platforms = {
   wechat: { short: 'WX', name: '微信', exportLabel: '导出微信收藏' },
   qq: { short: 'QQ', name: 'QQ', exportLabel: '导出 QQ 收藏' },
+  telegram: { short: 'Telegram', name: 'Telegram' },
+  douyin: { short: '抖音', name: '抖音' },
+  xiaohongshu: { short: '小红书', name: '小红书' },
 };
 const routes = {
   wechat: { source: 'qq', target: 'wechat' },
   'to-qq': { source: 'wechat', target: 'qq' },
   'qq-to-qq': { source: 'qq', target: 'qq' },
   'wechat-to-wechat': { source: 'wechat', target: 'wechat' },
+  'qq-to-telegram': { source: 'qq', target: 'telegram' },
+  'wechat-to-telegram': { source: 'wechat', target: 'telegram' },
+  'telegram-to-qq': { source: 'telegram', target: 'qq' },
+  'telegram-to-wechat': { source: 'telegram', target: 'wechat' },
+};
+for (const source of ['douyin', 'xiaohongshu']) {
+  for (const target of ['qq', 'wechat', 'telegram']) {
+    routes[`${source}-to-${target}`] = { source, target };
+  }
+}
+const sourceHelp = {
+  douyin: '用网页登录 Cookie 读取个人收藏，也可选择 OhMyMeme 等工具导出的表情文件。',
+  xiaohongshu: '选择「小红书私信导出助手」保存的 ZIP 或完整备份文件夹。仅读取其中的原生大表情。',
+  telegram: '输入表情包链接和 Bot Token 读取静态贴纸，也可以选择 OhMyMeme 导出的表情文件。',
+  qq: '登录 QQ 并导出当前账号的收藏表情。',
+  wechat: '登录微信并导出当前账号的收藏表情。',
+  local: '选择 PNG、JPEG、GIF、WebP 图片、ZIP 压缩包或图片文件夹。',
 };
 const emptyLibrary = () => ({ folders: [], items: [] });
 let library = emptyLibrary();
@@ -60,6 +80,25 @@ const loginMessages = {
   cancelled: '登录已取消', needs_login: '需要扫码登录',
 };
 const errorMessages = {
+  telegram_pack_link_invalid: '请输入 t.me/addstickers 或 t.me/addemoji 表情包链接。',
+  telegram_token_invalid: 'Telegram Bot Token 无效，请检查 BotFather 提供的值。',
+  telegram_bot_username_unsupported: 'Telegram 表情包链接不允许连续下划线，请使用用户名不含连续下划线的机器人。',
+  telegram_owner_invalid: '请输入目标 Telegram 账号的数字 ID。',
+  telegram_owner_unavailable: 'Telegram 找不到目标用户。请检查数字 ID，并在目标账号中先启动这个机器人。',
+  telegram_title_invalid: '表情包名称须为 1 至 64 个字符。',
+  telegram_selection_limit: '每次可选 1 至 50 张表情创建一个 Telegram 表情包。',
+  telegram_pack_not_found: '找不到这个 Telegram 表情包，请重新读取。',
+  telegram_pack_no_files: '这个表情包没有可保存的静态贴纸。',
+  telegram_zip_path_invalid: '请将 ZIP 保存到本次临时导出目录以外的位置。',
+  telegram_sticker_unsupported: '此链路目前只支持静态贴纸。',
+  telegram_sticker_too_large: '贴纸超过 Telegram 的 512 KB 限额。',
+  telegram_no_static_stickers: '所选文件没有可创建为贴纸的静态图片。',
+  telegram_network_error: '连接 Telegram 失败，请检查网络后重试。',
+  telegram_rate_limited: 'Telegram 请求过于频繁，请稍后重试。',
+  telegram_response_invalid: 'Telegram 返回了无法识别的响应。',
+  telegram_request_failed: 'Telegram 拒绝了请求，请检查表情包信息后重试。',
+  telegram_download_failed: 'Telegram 贴纸文件下载失败。',
+  telegram_pack_mismatch: 'Telegram 返回的表情包与本次选择不一致。',
   native_backend_unavailable: '微信组件未安装，请按项目说明安装后重试',
   native_store_error: '无法打开微信资料，请检查资料目录或关闭正在使用它的应用',
   native_account_error: '无法初始化微信账号',
@@ -74,6 +113,16 @@ const errorMessages = {
   target_account_changed: '目标账号已变化，请确认目标账号后重试。',
   source_export_not_found: '请先导出来源账号的收藏。',
   same_transfer_account: '请登录与来源不同的目标账号。',
+  source_invalid: '请选择有效的来源和读取方式。',
+  source_read_failed: '无法读取来源文件。',
+  source_archive_invalid: '无法打开这个 ZIP 文件。',
+  source_write_failed: '无法保存图片到本次导入目录。',
+  source_image_unsupported: '未读到支持的图片格式。',
+  douyin_login_required: '无法确认抖音登录，请检查网页版 Cookie。',
+  douyin_collection_unavailable: '抖音暂未返回收藏表情列表，可改用已导出的文件。',
+  douyin_image_unavailable: '抖音表情原件下载失败。',
+  xhs_backup_invalid: '无法识别小红书私信备份，请选择完整的 ZIP 或备份文件夹。',
+  xhs_sticker_not_saved: '这个表情的附件未保存在小红书私信备份中。',
   qq_add_rejected: 'QQ 拒绝收藏这张图片', qq_add_unconfirmed: '收藏列表尚未确认写入，任务已暂停',
   qq_list_failed: '读取 QQ 收藏列表失败', qq_timeout: '等待 QQ 响应超时',
   qq_export_image_unavailable: '下载 QQ 收藏原图失败，可以重新导出重试。',
@@ -149,7 +198,11 @@ function message(text, error = false) {
 }
 
 function isAccountTransfer() {
-  return routes[route].source === target;
+  return routes[route].source === target && Object.hasOwn(sessions, target);
+}
+
+function isExternal() {
+  return !Object.hasOwn(sessions, routes[route].source);
 }
 
 function targetLogin() {
@@ -162,7 +215,8 @@ function sourceAccount() {
 }
 
 function pendingImports() {
-  return library.items.filter(item => !item.imported && (!isAccountTransfer() || item.folders.includes(folder)));
+  const scoped = isAccountTransfer() || (isExternal() && folder);
+  return library.items.filter(item => !item.imported && (!scoped || item.folders.includes(folder)));
 }
 
 function renderConnection(platform) {
@@ -184,7 +238,7 @@ function updateConnection(platform, status) {
   const previous = sessions[platform];
   sessions[platform] = { state: status.state, code: status.code, account: status.account };
   renderConnection(platform);
-  if (!el('workspace').hidden && isAccountTransfer() && platform === target) updateControls();
+  if (!el('workspace').hidden && (isAccountTransfer() || isExternal()) && platform === target) updateControls();
   return platform === target && previous.account !== status.account;
 }
 
@@ -223,6 +277,37 @@ function invalidateNavigation() {
   loginIntent = null;
 }
 
+function openAccountChoices(platform) {
+  const id = platform === 'qq' ? 'qq-to-qq' : 'wechat-to-wechat';
+  const dialog = document.createElement('dialog');
+  dialog.className = 'account-choice-dialog';
+  const title = document.createElement('h2');
+  title.textContent = `${platforms[platform].name}账号`;
+  const description = document.createElement('p');
+  description.textContent = `同平台不同账号迁移：先导出来源账号收藏，再登录另一个${platforms[platform].name}账号导入。`;
+  const actions = document.createElement('div');
+  actions.className = 'account-choice-actions';
+  const transfer = document.createElement('button');
+  transfer.type = 'button';
+  transfer.className = 'primary';
+  transfer.textContent = '不同账号之间迁移';
+  transfer.addEventListener('click', () => { dialog.close(); openDirection(id); });
+  const manage = document.createElement('button');
+  manage.type = 'button';
+  manage.textContent = '管理当前账号收藏';
+  manage.addEventListener('click', () => { dialog.close(); openDirection(platform === 'qq' ? 'to-qq' : 'wechat'); });
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'quiet';
+  close.textContent = '关闭';
+  close.addEventListener('click', () => dialog.close());
+  actions.append(transfer, manage);
+  dialog.append(title, description, actions, close);
+  document.body.append(dialog);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.showModal();
+}
+
 function openDirection(id, focus = el('folder-title')) {
   invalidateNavigation();
   clearFavoriteView();
@@ -239,19 +324,37 @@ function openDirection(id, focus = el('folder-title')) {
   loading = true;
 
   const accountTransfer = isAccountTransfer();
-  setText('route-source', platforms[source].short);
+  const external = isExternal();
+  const publishing = platform === 'telegram';
+  const sourceName = platforms[source].short;
+  setText('route-source', sourceName);
   setText('route-target', platforms[platform].short);
   el('route-source').dataset.platform = source;
   el('route-target').dataset.platform = platform;
-  const directionAction = accountTransfer ? '选择迁移方向' : '切换导入方向';
+  const directionAction = accountTransfer || external || publishing ? '选择迁移方向' : '切换导入方向';
   el('direction-toggle').title = directionAction;
-  el('direction-toggle').setAttribute('aria-label', `${platforms[source].short} 到 ${platforms[platform].short}，${directionAction}`);
-  setText('export', accountTransfer ? '导出当前账号收藏' : platforms[source].exportLabel);
-  el('transfer-accounts').hidden = !accountTransfer;
-  el('add').hidden = accountTransfer;
-  el('manage-favorites').hidden = accountTransfer;
-  el('qq-account').hidden = accountTransfer;
-  for (const key of Object.keys(platforms)) el(`${key}-connect`).hidden = accountTransfer && key !== platform;
+  el('direction-toggle').setAttribute('aria-label', `${sourceName} 到 ${platforms[platform].short}，${directionAction}`);
+  const sourceAction = {
+    telegram: '读取 Telegram 表情包', douyin: '读取抖音收藏', xiaohongshu: '读取小红书备份',
+  };
+  setText('export', external ? sourceAction[source]
+    : accountTransfer ? '导出当前账号收藏' : platforms[source].exportLabel);
+  el('transfer-accounts').hidden = publishing || (!accountTransfer && !external);
+  el('transfer-source').hidden = external;
+  el('add').hidden = accountTransfer || external;
+  el('add-external').hidden = accountTransfer;
+  el('manage-favorites').hidden = accountTransfer || external || publishing;
+  el('qq-account').hidden = accountTransfer || external || publishing;
+  for (const key of Object.keys(sessions)) {
+    el(`${key}-connect`).hidden = publishing ? key !== source : (accountTransfer || external) && key !== platform;
+  }
+  el('import-filter').hidden = publishing;
+  const selectLabel = publishing ? '全选当前文件夹表情' : '全选当前目录待导入表情';
+  el('select-folder').setAttribute('aria-label', selectLabel);
+  el('select-folder').title = selectLabel;
+  el('telegram-pack-url').hidden = true;
+  setText('register', publishing ? '用选中表情建包' : '导入选中');
+  setText('register-all', publishing ? '用当前文件夹建包' : '导入剩余');
   setFavoriteMode();
   showErrors([]);
   message('');
@@ -259,6 +362,7 @@ function openDirection(id, focus = el('folder-title')) {
   renderGrid();
   showScreen('workspace', focus);
   void loadLibrary();
+  if (external) openSourceDialog(source);
 }
 
 function showQr(visible) {
@@ -387,6 +491,10 @@ async function loadLibrary() {
         ) });
       }
       library = { folders, items: stickers };
+    } else if (isExternal() && target !== 'telegram') {
+      const folders = next.folders.filter(item => item.external);
+      const paths = new Set(folders.map(item => item.path));
+      library = { folders, items: next.items.filter(item => item.folders.some(path => paths.has(path))) };
     } else {
       library = next;
     }
@@ -415,15 +523,15 @@ function updateControls() {
   const locked = busy || loading;
   const accountTransfer = isAccountTransfer();
   let canImport = true;
-  if (accountTransfer) {
+  if (accountTransfer || (isExternal() && target !== 'telegram')) {
     const source = sourceAccount();
-    const destination = source ? targetLogin() : null;
+    const destination = source || isExternal() ? targetLogin() : null;
     const onSource = Boolean(source && source === destination);
-    canImport = Boolean(source && destination && !onSource);
+    canImport = Boolean(destination && !onSource && (source || isExternal()));
     setText('transfer-source', `来源账号 · ${source || '待导出'}`);
     setText('transfer-target', `目标账号 · ${onSource ? '待切换' : destination || '待登录'}`);
     setText('switch-target', destination ? '切换目标账号' : '登录目标账号');
-    el('switch-target').disabled = locked || !source;
+    el('switch-target').disabled = locked || (accountTransfer && !source);
   }
   setText('selection', selection.size ? `已选 ${selection.size} 张` : '');
   el('register').disabled = locked || !canImport || !selection.size;
@@ -431,6 +539,10 @@ function updateControls() {
   el('select-folder').disabled = locked || !items.some(item => !item.imported);
   el('clear').disabled = !selection.size;
   el('export').disabled = locked || favoritesLoading || managing;
+  el('add-external').disabled = locked || favoritesLoading || managing;
+  const pack = library.folders.find(item => item.path === folder && item.source === 'telegram' && item.depth === 1);
+  el('save-telegram-pack').hidden = routes[route].source !== 'telegram' || !pack?.count;
+  el('save-telegram-pack').disabled = locked;
   el('manage-favorites').disabled = busy || favoritesLoading;
   el('qq-account').disabled = busy || favoritesLoading;
   if (managing) renderFavoriteControls();
@@ -446,7 +558,8 @@ function updateEmptyState() {
   } else if (loadFailed) {
     setText('empty-title', '无法读取表情库');
   } else if (folder === null) {
-    setText('empty-title', isAccountTransfer()
+    setText('empty-title', target === 'telegram' ? '添加或导出表情后，选择静态图片创建 Telegram 表情包。'
+      : isExternal() ? sourceHelp[routes[route].source] : isAccountTransfer()
       ? '先导出来源账号的收藏，再登录另一个账号导入。'
       : '可直接导出收藏，或从左侧选择文件夹。');
   } else if (filter !== 'all') {
@@ -478,7 +591,7 @@ function renderFolders() {
       if (managing && !leaveDraft()) return;
       clearFavoriteView();
       if (folder === item.path) { renderGrid(); return; }
-      if (isAccountTransfer()) selection.clear();
+      if (isAccountTransfer() || isExternal()) selection.clear();
       folderButtons.get(folder)?.setAttribute('aria-current', 'false');
       folder = item.path;
       page = 0;
@@ -607,18 +720,23 @@ function refreshLibrary() {
   return loadLibrary();
 }
 
-async function run(kind, ids) {
+async function run(kind, input) {
   if (busy) return;
-  const registerArgs = [ids, target];
+  const registerArgs = [input, target];
   if (kind === 'register' && isAccountTransfer()) {
     const source = sourceAccount();
     const destination = targetLogin();
     if (!source || !destination || source === destination) return;
     registerArgs.push(source, destination);
+  } else if (kind === 'register' && isExternal()) {
+    const destination = targetLogin();
+    if (!destination) return;
+    registerArgs.push(null, destination);
   }
   busy = true;
   updateControls();
   showErrors([]);
+  el('telegram-pack-url').hidden = true;
   el('stop').hidden = false;
   el('stop').disabled = false;
   const progress = el('progress');
@@ -627,13 +745,20 @@ async function run(kind, ids) {
   message({
     register: '正在添加到收藏…',
     favorites: '正在应用收藏修改…',
+    external: '正在读取来源图片…',
+    telegram_pack: '正在准备 Telegram 表情包…',
+    save_telegram_pack: '正在保存 Telegram 表情包…',
   }[kind] || '正在导出原图…');
   try {
     let start;
     if (kind === 'export') start = await api().export_qq();
     else if (kind === 'favorites') start = await api().apply_favorite_changes(target, savedFavorites.revision, favoriteDraft.map(item => item.id));
     else if (kind === 'export_wechat') start = await api().export_wechat();
+    else if (kind === 'external') start = await api().import_external(...input);
+    else if (kind === 'telegram_pack') start = await api().create_telegram_pack(...input);
+    else if (kind === 'save_telegram_pack') start = await api().save_telegram_pack(input);
     else start = await api().register(...registerArgs);
+    if (start.cancelled) { message(''); return; }
     if (!start.ok) throw new Error(describe(start.error));
     while (true) {
       const task = await api().task();
@@ -644,7 +769,13 @@ async function run(kind, ids) {
       if (task.total) {
         progress.max = task.total;
         progress.value = task.processed;
-        message((kind === 'register' ? '已确认 ' + task.done : '已处理 ' + task.processed) + ' / ' + task.total + ' 张');
+        if (kind === 'telegram_pack' && task.processed === task.total) {
+          message(`已准备 ${task.done} 张 · 正在向 Telegram 提交或确认…`);
+        } else {
+          message((kind === 'register' ? '已确认 ' + task.done : '已处理 ' + task.processed) + ' / ' + task.total + ' 张');
+        }
+      } else if (kind === 'external' && task.processed) {
+        message(`已读取 ${task.done} 张图片`);
       }
       await wait(450);
     }
@@ -661,6 +792,26 @@ async function run(kind, ids) {
 
 async function finishTask(kind, task) {
   const result = task.result;
+  if (kind === 'telegram_pack') {
+    showErrors(result.failed || []);
+    if (!result.ok) {
+      message(result.status === 'cancelled' ? '已停止' : describe(result.error || result.status), result.status !== 'cancelled');
+      return;
+    }
+    const link = el('telegram-pack-url');
+    link.value = result.url;
+    link.hidden = false;
+    const skipped = result.failed.length ? ` · 跳过 ${result.failed.length} 张` : '';
+    const duplicates = result.duplicates ? ` · 合并 ${result.duplicates} 张重复表情` : '';
+    message(`表情包已创建 · ${result.done} 张${skipped}${duplicates} · 复制链接到 Telegram 添加`);
+    return;
+  }
+  if (kind === 'save_telegram_pack') {
+    if (result.ok) message(`已保存 ${result.done} 张 · ${result.path}`);
+    else if (result.status === 'cancelled') message('已停止');
+    else message(describe(result.error || result.status), true);
+    return;
+  }
   if (kind === 'favorites') {
     if (!result.ok) {
       await loadFavorites(target);
@@ -693,6 +844,22 @@ async function finishTask(kind, task) {
     const refreshHint = loadFailed ? ' · 表情库刷新失败，请重试' : '';
     message(`${prefix} · 已确认 ${done} / ${total} 张${skippedHint}${refreshHint}`, !result.ok || loadFailed);
     showErrors(failures);
+    return;
+  }
+  if (kind === 'external') {
+    if (result.error) throw new Error(describe(result.error));
+    if (result.folder) {
+      if (folder !== result.folder) selection.clear();
+      folder = result.folder;
+      page = 0;
+      setFilter('all');
+      await loadLibrary();
+    }
+    const summary = result.ok
+      ? `已添加 ${result.added} 张，复用 ${result.reused} 张，失败 ${result.failed.length} 项`
+      : '这次未添加图片';
+    message((result.cancelled ? '已停止 · ' : '') + summary, loadFailed || result.failed.length > 0);
+    showErrors(result.failed);
     return;
   }
   if (result.folder) {
@@ -1062,7 +1229,7 @@ el('logout').addEventListener('click', async event => {
     updateConnection(platform, { state: 'idle' });
     if (platform === target) {
       clearFavoriteView();
-      if (!isAccountTransfer()) selection.clear();
+      if (!isAccountTransfer() && !isExternal()) selection.clear();
       await loadLibrary();
     }
     el('account-dialog').close();
@@ -1074,7 +1241,148 @@ el('logout').addEventListener('click', async event => {
   }
 });
 
-for (const id of Object.keys(routes)) el(id).addEventListener('click', () => openDirection(id));
+function renderRouteMap() {
+  const nodes = {
+    douyin: [245, 66], xiaohongshu: [575, 66],
+    qq: [122, 197], wechat: [698, 197], telegram: [410, 315],
+  };
+  const diagram = el('route-diagram');
+  const lines = diagram.querySelector('.route-lines');
+  const arrows = el('route-arrows');
+  const svg = (tag, attrs) => {
+    const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [name, value] of Object.entries(attrs)) element.setAttribute(name, value);
+    return element;
+  };
+  const place = (element, [x, y]) => {
+    element.style.left = `${x / 8.2}%`;
+    element.style.top = `${y / 3.8}%`;
+  };
+  for (const [platform, nodeValue] of Object.entries(nodes)) {
+    const point = nodeValue;
+    const node = document.createElement('div');
+    node.className = 'route-node';
+    node.dataset.platform = platform;
+    place(node, point);
+    const icon = document.createElement('span');
+    icon.className = 'route-node-icon';
+    const mark = svg('svg', { 'aria-hidden': 'true' });
+    mark.append(svg('use', { href: `#icon-${platform}` }));
+    icon.append(mark);
+    const label = document.createElement('small');
+    label.textContent = platforms[platform].name;
+    if (Object.hasOwn(sessions, platform)) {
+      const launch = document.createElement('button');
+      launch.id = `${platform}-node`;
+      launch.type = 'button';
+      launch.className = 'platform-node-hit';
+      launch.disabled = true;
+      launch.setAttribute('aria-label', `${platforms[platform].name}账号互传`);
+      node.append(launch);
+    }
+    node.append(icon, label);
+    el('route-nodes').append(node);
+  }
+
+  const routeByPair = new Map(Object.entries(routes).map(([id, { source, target }]) => [`${source}/${target}`, id]));
+  const traces = new Map();
+  const hits = [];
+  for (const [source, start] of Object.entries(nodes)) {
+    for (const [target, end] of Object.entries(nodes)) {
+      if (source === target) continue;
+      const id = routeByPair.get(`${source}/${target}`);
+      const dx = end[0] - start[0];
+      const dy = end[1] - start[1];
+      const distance = Math.hypot(dx, dy);
+      const ux = dx / distance;
+      const uy = dy / distance;
+      const reverseId = routeByPair.get(`${target}/${source}`);
+      const separation = -2.4;
+      const perpendicular = [uy * separation, -ux * separation];
+      const inset = 25;
+      const x1 = start[0] + ux * inset + perpendicular[0];
+      const y1 = start[1] + uy * inset + perpendicular[1];
+      const x2 = end[0] - ux * inset + perpendicular[0];
+      const y2 = end[1] - uy * inset + perpendicular[1];
+      const segment = `M ${x1} ${y1} L ${x2} ${y2}`;
+      const full = `M ${start[0] + perpendicular[0]} ${start[1] + perpendicular[1]} L ${end[0] + perpendicular[0]} ${end[1] + perpendicular[1]}`;
+      const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+      const midpoint = .44;
+      const arrowPoint = [start[0] + dx * midpoint + perpendicular[0], start[1] + dy * midpoint + perpendicular[1]];
+      if (!id) {
+        lines.append(svg('path', { d: segment, class: 'route-stroke unavailable' }));
+        lines.append(svg('path', {
+          d: 'M -2.5 -3.5 L 3 0 L -2.5 3.5', class: 'route-muted-arrow',
+          transform: `translate(${arrowPoint.join(' ')}) rotate(${angle})`,
+        }));
+        continue;
+      }
+      traces.set(id, { segment, full });
+      lines.append(svg('path', { d: segment, class: 'route-stroke' }));
+      hits.push(svg('path', { d: segment, class: 'route-hit', 'data-route': id }));
+      const button = document.createElement('button');
+      button.id = id;
+      button.type = 'button';
+      button.disabled = true;
+      button.className = 'route-arrow';
+      button.dataset.route = id;
+      button.setAttribute('aria-label', `${platforms[source].name} 到 ${platforms[target].name}`);
+      button.style.setProperty('--angle', `${angle}deg`);
+      place(button, arrowPoint);
+      const arrow = svg('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' });
+      arrow.append(svg('path', { d: 'M 5 8 H 11 M 8 5 L 11 8 L 8 11' }));
+      button.append(arrow);
+      button.addEventListener('click', () => openDirection(id));
+      arrows.append(button);
+    }
+  }
+  const guide = svg('path', { class: 'route-guide' });
+  const trace = svg('path', { class: 'route-trace' });
+  lines.prepend(guide);
+  lines.append(trace, ...hits);
+  let hovered;
+  let focused;
+  function previewRoute() {
+    const id = hovered || focused;
+    const pair = routes[id];
+    diagram.querySelectorAll('[data-highlight]').forEach(node => node.removeAttribute('data-highlight'));
+    const preview = el('route-preview');
+    preview.toggleAttribute('data-active', Boolean(pair));
+    if (!pair) {
+      guide.removeAttribute('d');
+      trace.removeAttribute('d');
+      preview.textContent = '箭头指向接收表情的平台';
+      return;
+    }
+    const { full, segment } = traces.get(id);
+    guide.setAttribute('d', full);
+    trace.setAttribute('d', segment);
+    el(id).setAttribute('data-highlight', '');
+    for (const platform of [pair.source, pair.target]) {
+      diagram.querySelector(`.route-node[data-platform="${platform}"]`)?.setAttribute('data-highlight', '');
+    }
+    preview.textContent = `${platforms[pair.source].name} → ${platforms[pair.target].name}`;
+  }
+  diagram.addEventListener('pointermove', event => {
+    const id = event.target.closest('[data-route]')?.dataset.route;
+    if (hovered === id) return;
+    hovered = id;
+    previewRoute();
+  });
+  diagram.addEventListener('pointerleave', () => { hovered = undefined; previewRoute(); });
+  diagram.addEventListener('focusin', event => { focused = event.target.dataset.route; previewRoute(); });
+  diagram.addEventListener('focusout', () => { focused = undefined; previewRoute(); });
+  lines.addEventListener('click', event => {
+    const id = event.target.closest('[data-route]')?.dataset.route;
+    if (id) el(id)?.click();
+  });
+  for (const platform of ['qq', 'wechat']) {
+    const button = el(`${platform}-node`);
+    button.addEventListener('click', () => openAccountChoices(platform));
+  }
+}
+
+renderRouteMap();
 for (const platform of Object.keys(sessions)) {
   el(`${platform}-connect`).addEventListener('click', event => openAccount(platform, event.currentTarget));
 }
@@ -1086,10 +1394,10 @@ el('home').addEventListener('click', () => {
   if (managing && !leaveDraft()) return;
   clearFavoriteView();
   invalidateNavigation();
-  showScreen('welcome', el(route));
+  showScreen('welcome', el(route) || el(`${routes[route].source}-node`));
 });
 el('direction-toggle').addEventListener('click', event => {
-  if (isAccountTransfer()) el('home').click();
+  if (isAccountTransfer() || isExternal() || target === 'telegram') el('home').click();
   else if (!managing || leaveDraft()) openDirection(target === 'wechat' ? 'to-qq' : 'wechat', event.currentTarget);
 });
 el('add').addEventListener('click', pick);
@@ -1097,19 +1405,105 @@ el('reload').addEventListener('click', () => {
   if (!managing) void refreshLibrary();
   else if (!busy && leaveDraft()) void loadFavorites(target);
 });
+function openSourceDialog(preset) {
+  const source = el('external-source');
+  for (const option of source.options) {
+    if (option.value === 'qq' || option.value === 'wechat') option.hidden = target !== 'telegram';
+  }
+  source.hidden = el('external-source-label').hidden = Boolean(preset);
+  source.value = preset || 'local';
+  setText('source-dialog-title', preset ? el('export').textContent : '添加表情来源');
+  updateSourceDialog();
+  el('source-dialog').showModal();
+}
+el('add-external').addEventListener('click', () => openSourceDialog());
 el('export').addEventListener('click', event => {
   const source = routes[route].source;
+  if (isExternal()) {
+    openSourceDialog(source);
+    return;
+  }
   signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), event.currentTarget);
 });
+el('save-telegram-pack').addEventListener('click', () => void run('save_telegram_pack', folder));
+function updateSourceDialog() {
+  const source = el('external-source').value;
+  const account = source === 'qq' || source === 'wechat';
+  setText('source-help', sourceHelp[source]);
+  el('source-douyin-fields').hidden = source !== 'douyin';
+  el('source-telegram-fields').hidden = source !== 'telegram';
+  el('export-source-account').hidden = !account;
+  el('source-local-actions').hidden = account;
+  el('read-source-collection').disabled = !el('douyin-cookie').value.trim();
+  el('read-source-pack').disabled = !el('telegram-source-link').value.trim() || !el('telegram-source-token').value.trim();
+  setText('read-source-files', source === 'xiaohongshu' ? '选择私信 ZIP' : '选择图片或 ZIP');
+  setText('read-source-folder', source === 'xiaohongshu' ? '选择备份文件夹' : '选择文件夹');
+}
+el('external-source').addEventListener('change', updateSourceDialog);
+el('douyin-cookie').addEventListener('input', updateSourceDialog);
+el('telegram-source-link').addEventListener('input', updateSourceDialog);
+el('telegram-source-token').addEventListener('input', updateSourceDialog);
+el('source-dialog').addEventListener('close', () => {
+  el('douyin-cookie').value = '';
+  el('telegram-source-token').value = '';
+  updateSourceDialog();
+});
+el('export-source-account').addEventListener('click', () => {
+  const source = el('external-source').value;
+  el('source-dialog').close();
+  void signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), el('export'));
+});
+el('read-source-pack').addEventListener('click', () => {
+  const token = el('telegram-source-token').value.trim();
+  const link = el('telegram-source-link').value.trim();
+  el('telegram-source-token').value = '';
+  el('source-dialog').close();
+  void run('external', ['telegram', 'pack', token, link]);
+});
+for (const mode of ['collection', 'files', 'folder']) {
+  el(`read-source-${mode}`).addEventListener('click', () => {
+    const source = el('external-source').value;
+    const cookie = mode === 'collection' ? el('douyin-cookie').value : '';
+    el('douyin-cookie').value = '';
+    el('source-dialog').close();
+    void run('external', [source, mode, cookie]);
+  });
+}
+let telegramSelection = [];
+function openTelegramDialog(ids) {
+  if (!ids.length || ids.length > 50) {
+    message(describe('telegram_selection_limit'), true);
+    return;
+  }
+  telegramSelection = ids;
+  setText('telegram-selection', `已选 ${ids.length} 张。仅提交静态贴纸。`);
+  el('telegram-dialog').showModal();
+}
+el('telegram-dialog').addEventListener('close', () => { el('telegram-target-token').value = ''; });
+el('telegram-create-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const token = el('telegram-target-token').value.trim();
+  el('telegram-target-token').value = '';
+  el('telegram-dialog').close();
+  void run('telegram_pack', [telegramSelection, token, el('telegram-owner').value, el('telegram-title').value]);
+});
+el('telegram-pack-url').addEventListener('click', event => event.currentTarget.select());
+el('telegram-pack-url').addEventListener('focus', event => event.currentTarget.select());
 el('register').addEventListener('click', () => {
-  if (selection.size) void run('register', [...selection]);
+  if (!selection.size) return;
+  if (target === 'telegram') openTelegramDialog([...selection]);
+  else void run('register', [...selection]);
 });
 el('register-all').addEventListener('click', () => {
   const pending = pendingImports().map(item => item.id);
+  if (target === 'telegram') {
+    if (pending.length) openTelegramDialog(pending);
+    return;
+  }
   const accountTransfer = isAccountTransfer();
-  const scope = accountTransfer ? '来源账号中' : '库中';
+  const scope = accountTransfer ? '来源账号中' : isExternal() && folder ? '当前来源中' : '库中';
   const app = platforms[target].name;
-  const destination = accountTransfer ? `${app}账号 ${targetLogin()}` : app;
+  const destination = accountTransfer || isExternal() ? `${app}账号 ${targetLogin()}` : app;
   if (pending.length && window.confirm(`将${scope}待导入的 ${pending.length} 张表情导入${destination}？`)) {
     void run('register', pending);
   }
@@ -1146,7 +1540,8 @@ el('clear').addEventListener('click', () => {
   if (moveFocus) (el('select-folder').disabled ? el('grid-wrap') : el('select-folder')).focus();
 });
 window.addEventListener('pywebviewready', () => {
-  for (const id of Object.keys(routes)) el(id).disabled = false;
+  document.querySelectorAll('.platform-node-hit, .route-arrow').forEach(button => { button.disabled = false; });
+  updateSourceDialog();
   setText('bridge-status', '');
   for (const platform of Object.keys(sessions)) void watchConnection(platform);
 }, { once: true });

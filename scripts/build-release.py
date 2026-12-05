@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "WeChat-QQ-Sticker"
 WEBVIEW2_INSTALLER = "MicrosoftEdgeWebview2Setup.exe"
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
-PYTHON_METADATA = {"Pillow": False, "pywebview": True, "qqwx_native": False}
+PYTHON_METADATA = {"Pillow": False, "curl_cffi": True, "pywebview": True, "qqwx_native": False}
 
 
 def main():
@@ -85,7 +85,7 @@ def build_release(node_zip, installer, staging, version):
     ]
     desktop_assets = [
         arg
-        for name in ("desktop.html", "desktop.css", "desktop.js", "app-icon.svg", "app-icon.ico")
+        for name in ("desktop.html", "desktop.css", "desktop.js", "platform-icons.svg", "app-icon.svg", "app-icon.ico")
         for arg in ("--add-data", f"{ROOT / 'qq_wx_bridge' / name};qq_wx_bridge")
     ]
     subprocess.run(
@@ -117,6 +117,8 @@ def build_release(node_zip, installer, staging, version):
             "webview",
             "--collect-all",
             "_qqwx_native",
+            "--collect-all",
+            "curl_cffi",
             "--hidden-import",
             "webview.platforms.winforms",
             "--hidden-import",

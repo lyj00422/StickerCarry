@@ -10,31 +10,31 @@
 <body>
   <main id="welcome" class="entry">
     <div class="welcome-content">
-      <div class="welcome-hero">
-        <h1 tabindex="-1" id="welcome-title">QQ 与微信<br>表情互传</h1>
-        <div class="sticker-stack" aria-hidden="true">
-          <span>🐧</span><span>✨</span><span>😊</span>
+      <div class="welcome-heading">
+        <div>
+          <h1 tabindex="-1" id="welcome-title">表情互传</h1>
+          <p>点击红色连线或箭头，选择迁移方向。</p>
+        </div>
+        <div class="route-legend" aria-label="连线说明">
+          <span class="legend-available">可迁移</span>
+          <span class="legend-unavailable">暂不支持</span>
         </div>
       </div>
-      <div class="routes" aria-label="选择迁移方向">
-        <button id="wechat" class="route" type="button" disabled>
-          <span class="route-title">QQ <span aria-hidden="true">→</span><span class="sr-only">到</span> 微信</span>
-          <span class="route-jump" aria-hidden="true">›</span>
-        </button>
-        <button id="to-qq" class="route" type="button" disabled>
-          <span class="route-title">微信 <span aria-hidden="true">→</span><span class="sr-only">到</span> QQ</span>
-          <span class="route-jump" aria-hidden="true">›</span>
-        </button>
-        <button id="qq-to-qq" class="route" type="button" disabled>
-          <span class="route-title">QQ <span aria-hidden="true">→</span><span class="sr-only">到</span> QQ</span>
-          <span class="route-jump" aria-hidden="true">›</span>
-        </button>
-        <button id="wechat-to-wechat" class="route" type="button" disabled>
-          <span class="route-title">微信 <span aria-hidden="true">→</span><span class="sr-only">到</span> 微信</span>
-          <span class="route-jump" aria-hidden="true">›</span>
-        </button>
-      </div>
-      <p id="bridge-status" class="sr-only" role="status">正在连接桌面组件…</p>
+      <section class="route-map" aria-label="平台迁移关系图">
+        <!-- platform-icons.svg -->
+        <p id="bridge-status" class="sr-only" role="status">正在连接桌面组件…</p>
+        <div id="route-diagram" class="route-diagram">
+          <svg class="route-lines" viewBox="0 0 820 380" aria-hidden="true"></svg>
+          <div id="route-nodes"></div>
+          <div id="route-arrows"></div>
+        </div>
+        <div class="route-caption">
+          <p id="route-preview" aria-hidden="true">箭头指向接收表情的平台</p>
+          <div class="account-routes" aria-label="同平台迁移">
+            <span>QQ / 微信节点可点击，选择不同账号互传</span>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
 
@@ -63,6 +63,8 @@
 
       <section class="source" aria-label="收藏来源">
         <button id="export" type="button">导出 QQ 收藏</button>
+        <button id="add-external" type="button">添加其他表情来源</button>
+        <button id="save-telegram-pack" type="button" hidden>保存表情包 ZIP</button>
         <div id="transfer-accounts" hidden>
           <p id="transfer-source"></p>
           <p id="transfer-target"></p>
@@ -113,6 +115,7 @@
           <p id="message" role="status"></p>
           <button id="stop" type="button" hidden>停止任务</button>
           <progress id="progress" aria-label="任务进度" hidden></progress>
+          <input id="telegram-pack-url" aria-label="Telegram 表情包链接" readonly hidden>
           <details id="errors" hidden><summary>失败详情</summary><ul id="error-list"></ul></details>
         </div>
         <div class="library-actions">
@@ -157,6 +160,54 @@
         <span class="session-chevron" aria-hidden="true">›</span>
       </button>
     </div>
+    <dialog id="source-dialog" aria-labelledby="source-dialog-title">
+      <h2 id="source-dialog-title">添加表情来源</h2>
+      <div class="source-form">
+        <label id="external-source-label" for="external-source">来源平台</label>
+        <select id="external-source">
+          <option value="qq" hidden>QQ 收藏</option>
+          <option value="wechat" hidden>微信收藏</option>
+          <option value="douyin">抖音收藏表情</option>
+          <option value="xiaohongshu">小红书私信表情</option>
+          <option value="telegram">Telegram 表情包</option>
+          <option value="local">本地表情文件</option>
+        </select>
+        <p id="source-help"></p>
+        <div id="source-douyin-fields">
+          <label for="douyin-cookie">抖音网页版登录 Cookie</label>
+          <input id="douyin-cookie" type="password" autocomplete="off" spellcheck="false" aria-describedby="source-help">
+          <button id="read-source-collection" class="primary" type="button">导出抖音收藏表情</button>
+        </div>
+        <div id="source-telegram-fields" class="source-form" hidden>
+          <label for="telegram-source-link">Telegram 表情包链接</label>
+          <input id="telegram-source-link" type="url" placeholder="https://t.me/addstickers/…" spellcheck="false">
+          <label for="telegram-source-token">Telegram Bot Token</label>
+          <input id="telegram-source-token" type="password" autocomplete="off" spellcheck="false">
+          <button id="read-source-pack" class="primary" type="button">读取表情包</button>
+        </div>
+        <button id="export-source-account" class="primary" type="button" hidden>导出当前账号收藏</button>
+        <div id="source-local-actions" class="source-local-actions">
+          <button id="read-source-files" type="button">选择图片或 ZIP</button>
+          <button id="read-source-folder" type="button">选择文件夹</button>
+        </div>
+      </div>
+      <form class="account-dialog-actions" method="dialog"><button class="quiet" type="submit">关闭</button></form>
+    </dialog>
+    <dialog id="telegram-dialog" aria-labelledby="telegram-dialog-title">
+      <h2 id="telegram-dialog-title">创建 Telegram 表情包</h2>
+      <form id="telegram-create-form" class="source-form">
+        <p id="telegram-selection"></p>
+        <p>在 Telegram 中先启动你的机器人。表情包将归属于下方填写的用户。</p>
+        <label for="telegram-owner">目标 Telegram 用户数字 ID</label>
+        <input id="telegram-owner" inputmode="numeric" pattern="[1-9][0-9]{0,15}" maxlength="16" required>
+        <label for="telegram-title">表情包名称</label>
+        <input id="telegram-title" maxlength="64" required>
+        <label for="telegram-target-token">Telegram Bot Token</label>
+        <input id="telegram-target-token" type="password" autocomplete="off" spellcheck="false" required>
+        <button type="submit" class="primary">创建并获取链接</button>
+      </form>
+      <form class="account-dialog-actions" method="dialog"><button class="quiet" type="submit">关闭</button></form>
+    </dialog>
     <dialog id="account-dialog" aria-labelledby="account-dialog-title">
       <h2 id="account-dialog-title"></h2>
       <p id="account-dialog-status"></p>

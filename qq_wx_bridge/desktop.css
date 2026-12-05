@@ -67,42 +67,56 @@ button:active:not(:disabled) { filter: brightness(.94); }
   padding: 1.5rem;
   background: var(--canvas);
 }
-#welcome { background-image: linear-gradient(145deg, #dce7fd, #edf2fc 40%, var(--canvas) 75%, #faf6f5); }
-.welcome-content { place-self: center; width: min(100%, 47rem); }
-.welcome-hero { display: flex; align-items: center; justify-content: space-between; gap: 2rem; }
-#welcome-title {
-  font-size: 3.75rem;
-  font-weight: 760;
-  line-height: 1.1;
-}
-.sticker-stack { position: relative; flex: 0 0 15rem; height: 11rem; margin-right: 1rem; }
-.sticker-stack span {
-  position: absolute;
-  display: grid;
-  place-items: center;
-  width: 6.1rem;
-  aspect-ratio: 1;
-  background: white;
-  border: .4rem solid white;
-  border-radius: 1.125rem;
-  box-shadow: var(--shadow);
-  font: 2.65rem/1 "Segoe UI Emoji", "Apple Color Emoji", sans-serif;
-}
-.sticker-stack span:nth-child(1) { top: 2.05rem; left: .55rem; transform: rotate(-17deg); background: #dae5fc; }
-.sticker-stack span:nth-child(2) { top: .2rem; left: 5.6rem; transform: rotate(8deg); background: #ffedc5; }
-.sticker-stack span:nth-child(3) { top: 4.35rem; left: 8rem; transform: rotate(16deg); background: #f6dce4; }
-.routes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .875rem; margin-top: 2rem; }
-.route {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: .6rem;
-  min-width: 0;
-  padding: 1.2rem;
-  text-align: left;
-}
-.route-title { font-size: 1.2rem; font-weight: 720; }
-.route-jump { color: var(--accent); font-size: 1.55rem; line-height: 1; }
+#welcome { align-items: center; padding-block: clamp(.75rem, 2.5vh, 2rem); }
+.welcome-content { justify-self: center; width: min(100%, 54rem); }
+.welcome-heading { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: .75rem 1.5rem; margin-bottom: 1rem; }
+#welcome-title { font-size: clamp(1.5rem, 4vw, 2.125rem); font-weight: 720; line-height: 1.2; }
+.welcome-heading p { margin-top: .35rem; color: var(--muted); }
+.route-legend { display: flex; flex-wrap: wrap; gap: .75rem; color: var(--muted); font-size: .8125rem; }
+.route-legend span { display: inline-flex; align-items: center; gap: .4rem; }
+.route-legend span::before { content: ''; width: 1rem; border-top: 2px solid var(--route-red); }
+.route-legend .legend-unavailable::before { border-top: 2px dashed var(--route-gray); }
+#welcome { --route-red: #bc3049; --route-selected: #952137; --route-gray: #959daa; }
+.route-map { background: var(--surface); border: 1px solid var(--line); border-radius: .875rem; overflow: hidden; }
+.platform-icons { position: absolute; width: 0; height: 0; }
+.route-diagram { position: relative; aspect-ratio: 820 / 380; margin-inline: auto; width: 100%; max-width: min(100%, calc((100vh - 9.5rem) * 820 / 380)); min-width: min(100%, 34rem); }
+.route-lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.route-stroke { stroke: var(--route-red); stroke-width: 2; fill: none; stroke-linecap: round; vector-effect: non-scaling-stroke; pointer-events: none; }
+.route-stroke.unavailable { stroke: var(--route-gray); stroke-dasharray: 3 4; }
+.route-muted-arrow { fill: var(--surface); stroke: var(--route-gray); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; }
+.route-hit { stroke: transparent; stroke-width: 13; fill: none; vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: pointer; }
+.route-guide, .route-trace { fill: none; stroke-linecap: round; vector-effect: non-scaling-stroke; pointer-events: none; }
+.route-guide { stroke: #f8dfe4; stroke-width: 7; }
+.route-trace { stroke: var(--route-selected); stroke-width: 3; }
+.route-node, .route-arrow { position: absolute; translate: -50% -50%; }
+.route-node { z-index: 1; display: grid; justify-items: center; pointer-events: none; }
+.platform-node-hit { position: absolute; inset: -.55rem; z-index: 2; min-height: 0; padding: 0; border: 0; background: transparent; border-radius: 50%; pointer-events: auto; }
+.platform-node-hit:focus-visible { outline: 2px solid var(--route-red); outline-offset: 3px; }
+  .route-node[data-platform="accounts"] .route-node-icon { border-style: dashed; border-color: var(--route-gray); color: var(--route-gray); font-size: 1.35rem; font-weight: 600; }
+  .route-node[data-platform="accounts"] small { color: var(--muted); font-size: .73rem; }
+  .account-route-arrow { color: var(--route-red); }
+  .account-route-arrow svg { border-color: var(--route-red); }
+.account-choice-dialog { width: min(26rem, calc(100vw - 2rem)); padding: 1.25rem; border: 1px solid var(--line); border-radius: .8rem; box-shadow: var(--shadow); }
+.account-choice-dialog h2 { font-size: 1.125rem; }
+.account-choice-dialog p { margin-block: .6rem 1rem; color: var(--muted); }
+.account-choice-actions { display: grid; gap: .5rem; margin-bottom: .6rem; }
+  .account-choice-actions button:first-child { background: var(--accent); color: white; border-color: transparent; font-weight: 650; }
+  .account-routes { display: none; }
+.route-node-icon { display: grid; place-items: center; width: clamp(2.15rem, 5.5vw, 3.75rem); aspect-ratio: 1; border: 1px solid var(--line); border-radius: 26%; background: var(--surface); box-shadow: 0 2px 4px #2022290d; }
+.route-node-icon svg { width: 56%; height: 56%; }
+.route-node[data-platform=qq] small::after, .route-node[data-platform=wechat] small::after { display: block; margin-top: .08rem; color: var(--muted); font-size: .64rem; font-weight: 450; content: '不同账号互传'; }
+.route-node[data-highlight] .route-node-icon { border-color: var(--route-red); }
+.route-node small { position: absolute; top: 100%; margin-top: .2rem; padding-inline: .22rem; background: var(--surface); color: var(--ink); white-space: nowrap; font-size: .81rem; font-weight: 620; }
+.route-arrow { display: grid; place-items: center; padding: 0; min-height: 0; width: 2rem; height: 2rem; border: 0; border-radius: 50%; color: var(--route-red); background: transparent; }
+.route-arrow svg { width: 1.22rem; height: 1.22rem; background: var(--surface); border: 1px solid var(--route-red); border-radius: 50%; rotate: var(--angle); }
+.route-arrow path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.route-arrow:is(:hover, :focus-visible, [data-highlight]):not(:disabled) { background: transparent; color: white; }
+.route-arrow:is(:hover, :focus-visible, [data-highlight]):not(:disabled) svg { background: var(--route-selected); border-color: var(--route-selected); }
+.route-caption { min-height: 3.5rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .25rem .75rem; padding: .375rem .875rem; border-top: 1px solid var(--line); color: var(--muted); }
+#route-preview[data-active] { color: var(--route-selected); font-weight: 650; }
+.account-routes { display: flex; align-items: center; gap: .22rem; font-size: .8125rem; }
+.account-routes button { min-height: 2rem; padding: .25rem .45rem; color: var(--ink); }
+
 .sign-in-panel {
   place-self: center;
   width: min(100%, 26rem);
@@ -165,6 +179,7 @@ button:active:not(:disabled) { filter: brightness(.94); }
 }
 .direction [data-platform=qq] { color: var(--accent); }
 .direction [data-platform=wechat] { color: #167348; }
+.direction:has(:is([data-platform=telegram], [data-platform=douyin], [data-platform=xiaohongshu])) { grid-template-columns: auto 1rem auto; }
 .direction-arrow { color: var(--muted); font-weight: 400; }
 .source { display: grid; align-content: start; align-items: start; gap: .4rem; min-width: 0; }
 #export { min-width: 0; font-weight: 600; }
@@ -354,7 +369,8 @@ button:active:not(:disabled) { filter: brightness(.94); }
 }
 .task-status:not(:has(#message:not(:empty), #progress:not([hidden]), #errors:not([hidden]))) { display: none; }
 #message { min-width: 0; font-size: .8125rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-#progress, #errors { grid-column: 1 / -1; }
+#progress, #errors, #telegram-pack-url { grid-column: 1 / -1; }
+#telegram-pack-url { padding: .3rem .5rem; border: 1px solid var(--line); border-radius: .375rem; color: var(--ink); background: var(--surface); }
 #progress { width: 100%; height: .45rem; accent-color: var(--accent); }
 #errors { max-height: 4.5rem; overflow: auto; color: var(--danger); font-size: .75rem; }
 #errors summary { width: fit-content; cursor: pointer; }
@@ -366,6 +382,16 @@ button:active:not(:disabled) { filter: brightness(.94); }
 #account-dialog { width: min(23rem, calc(100vw - 2rem)); padding: 1.25rem; border: 1px solid var(--line); border-radius: .8rem; box-shadow: var(--shadow); }
 #account-dialog::backdrop { background: #20222940; }
 #account-dialog h2 { font-size: 1.125rem; }
+#source-dialog, #telegram-dialog { width: min(29rem, calc(100vw - 2rem)); padding: 1.25rem; border: 1px solid var(--line); border-radius: .8rem; box-shadow: var(--shadow); }
+#source-dialog::backdrop, #telegram-dialog::backdrop { background: #20222940; }
+#source-dialog h2, #telegram-dialog h2 { font-size: 1.125rem; }
+.source-form, #source-douyin-fields { display: grid; gap: .5rem; }
+.source-form { margin-block: .75rem 1rem; }
+.source-form :is(select, input) { width: 100%; padding: .5rem; border: 1px solid var(--line); border-radius: .5rem; color: var(--ink); background: var(--surface); font: inherit; }
+.source-form input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#source-help { color: var(--muted); }
+.source-local-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+#read-source-collection { justify-self: start; }
 #account-dialog-status { margin-block: .5rem 1.25rem; color: var(--muted); overflow-wrap: anywhere; }
 .account-dialog-actions { display: flex; gap: .5rem; justify-content: end; }
 #favorites-wrap { min-height: 0; overflow: auto; padding: .625rem var(--gutter); scrollbar-width: thin; }
@@ -394,8 +420,6 @@ button:active:not(:disabled) { filter: brightness(.94); }
 }
 @media (max-width: 44rem) {
   .entry { padding-inline: .9rem; }
-  #welcome-title { font-size: 2.75rem; }
-  .sticker-stack { flex-basis: 10rem; margin-right: 0; transform: scale(.7); transform-origin: left center; }
   #workspace {
     --gutter: 1rem;
     --tile-min: 5.625rem;
@@ -417,8 +441,12 @@ button:active:not(:disabled) { filter: brightness(.94); }
   .library-tools { gap: .25rem .5rem; }
 }
 @media (max-width: 30rem) {
-  .sticker-stack { display: none; }
-  #welcome-title { font-size: 2.5rem; }
-  .routes { grid-template-columns: 1fr; }
+  #welcome { align-items: start; padding-block-start: 1.35rem; }
+  #welcome .route-map { overflow-x: auto; }
+  .route-diagram { width: 35rem; max-width: none; margin-bottom: .75rem; }
+  .route-arrow { width: 1.6rem; height: 1.6rem; }
+  .route-arrow svg { width: 1rem; height: 1rem; }
+  .route-node[data-platform=qq] small::after, .route-node[data-platform=wechat] small::after { font-size: .58rem; }
+  .route-caption { padding-inline: .65rem; }
   #folder-title { flex-basis: 100%; font-size: 1.25rem; }
 }
