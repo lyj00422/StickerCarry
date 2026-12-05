@@ -96,11 +96,6 @@ button:active:not(:disabled) { filter: brightness(.94); }
   .route-node[data-platform="accounts"] small { color: var(--muted); font-size: .73rem; }
   .account-route-arrow { color: var(--route-red); }
   .account-route-arrow svg { border-color: var(--route-red); }
-.account-choice-dialog { width: min(26rem, calc(100vw - 2rem)); padding: 1.25rem; border: 1px solid var(--line); border-radius: .8rem; box-shadow: var(--shadow); }
-.account-choice-dialog h2 { font-size: 1.125rem; }
-.account-choice-dialog p { margin-block: .6rem 1rem; color: var(--muted); }
-.account-choice-actions { display: grid; gap: .5rem; margin-bottom: .6rem; }
-  .account-choice-actions button:first-child { background: var(--accent); color: white; border-color: transparent; font-weight: 650; }
   .account-routes { display: none; }
 .route-node-icon { display: grid; place-items: center; width: clamp(2.15rem, 5.5vw, 3.75rem); aspect-ratio: 1; border: 1px solid var(--line); border-radius: 26%; background: var(--surface); box-shadow: 0 2px 4px #2022290d; }
 .route-node-icon svg { width: 56%; height: 56%; }
@@ -182,8 +177,10 @@ button:active:not(:disabled) { filter: brightness(.94); }
 .direction:has(:is([data-platform=telegram], [data-platform=douyin], [data-platform=xiaohongshu])) { grid-template-columns: auto 1rem auto; }
 .direction-arrow { color: var(--muted); font-weight: 400; }
 .source { display: grid; align-content: start; align-items: start; gap: .4rem; min-width: 0; }
+.source-actions { display: flex; gap: .375rem; min-width: 0; }
 #export { min-width: 0; font-weight: 600; }
-#transfer-accounts { display: grid; gap: .4rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+#export.douyin-ready { color: #155b38; background: #e4f4e9; border-color: #70b88a; font-weight: 700; }
+#change-douyin-account { justify-self: start; min-height: 1.75rem; padding-block: .2rem; color: var(--muted); font-size: .8125rem; }
 .icon-button {
   display: inline-grid;
   place-items: center;
@@ -255,10 +252,16 @@ button:active:not(:disabled) { filter: brightness(.94); }
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: .5rem;
+  gap: .125rem .5rem;
+  min-width: 0;
 }
-.session-name { font-weight: 700; }
-.session-state { color: var(--muted); font-weight: 650; text-align: end; overflow-wrap: anywhere; }
+.session-role { color: var(--muted); font-size: .75rem; font-weight: 650; }
+.session-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.role-source { border-inline-start: 3px solid #b93e52; }
+.role-source .session-role { color: #963042; }
+.role-target { border-inline-start: 3px solid var(--accent); }
+.role-target .session-role { color: var(--accent); }
+.session-state { grid-column: 1 / -1; color: var(--muted); font-weight: 650; text-align: start; overflow-wrap: anywhere; }
 .session-state[data-state=succeeded] { color: #176246; }
 .session-state:is([data-state=checking], [data-state=reconnecting], [data-state=preparing], [data-state=starting], [data-state=queued], [data-state=resuming], [data-state=authenticating]) { color: var(--accent); }
 .session-state:is([data-state=awaiting_scan], [data-state=awaiting_approval]) { color: #845008; }
@@ -389,7 +392,8 @@ button:active:not(:disabled) { filter: brightness(.94); }
 .source-form { margin-block: .75rem 1rem; }
 .source-form :is(select, input) { width: 100%; padding: .5rem; border: 1px solid var(--line); border-radius: .5rem; color: var(--ink); background: var(--surface); font: inherit; }
 .source-form input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-#source-help { color: var(--muted); }
+.douyin-login-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.cookie-note { color: var(--muted); font-size: .8125rem; }
 .source-local-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 #read-source-collection { justify-self: start; }
 #account-dialog-status { margin-block: .5rem 1.25rem; color: var(--muted); overflow-wrap: anywhere; }

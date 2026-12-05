@@ -63,13 +63,8 @@
 
       <section class="source" aria-label="收藏来源">
         <button id="export" type="button">导出 QQ 收藏</button>
-        <button id="add-external" type="button">添加其他表情来源</button>
+        <button id="change-douyin-account" class="quiet" type="button" hidden>切换抖音账号</button>
         <button id="save-telegram-pack" type="button" hidden>保存表情包 ZIP</button>
-        <div id="transfer-accounts" hidden>
-          <p id="transfer-source"></p>
-          <p id="transfer-target"></p>
-          <button id="switch-target" type="button">登录目标账号</button>
-        </div>
       </section>
 
       <nav class="folder-section" aria-labelledby="folders-title">
@@ -144,21 +139,27 @@
       </footer>
     </section>
 
-    <div class="account-status" role="group" aria-label="账号连接">
-      <button id="qq-connect" class="session quiet" type="button" disabled>
+    <div class="account-status" role="group" aria-label="迁移账号">
+      <button id="source-connect" class="session role-source quiet" type="button" disabled>
         <span class="session-label" role="status">
-          <span class="session-name">QQ</span>
-          <span id="qq-session" class="session-state" data-state="checking">检查中</span>
+          <span id="source-role" class="session-role">导出</span>
+          <span id="source-platform" class="session-name">QQ</span>
+          <span id="source-session" class="session-state" data-state="checking">未连接</span>
         </span>
         <span class="session-chevron" aria-hidden="true">›</span>
       </button>
-      <button id="wechat-connect" class="session quiet" type="button" disabled>
+      <button id="target-connect" class="session role-target quiet" type="button" disabled>
         <span class="session-label" role="status">
-          <span class="session-name">WX</span>
-          <span id="wechat-session" class="session-state" data-state="checking">检查中</span>
+          <span id="target-role" class="session-role">导入</span>
+          <span id="target-platform" class="session-name">WX</span>
+          <span id="target-session" class="session-state" data-state="checking">未连接</span>
         </span>
         <span class="session-chevron" aria-hidden="true">›</span>
       </button>
+      <div id="platform-sessions" hidden aria-hidden="true">
+        <button id="qq-connect" type="button" disabled><span id="qq-session">检查中</span></button>
+        <button id="wechat-connect" type="button" disabled><span id="wechat-session">检查中</span></button>
+      </div>
     </div>
     <dialog id="source-dialog" aria-labelledby="source-dialog-title">
       <h2 id="source-dialog-title">添加表情来源</h2>
@@ -167,23 +168,14 @@
         <select id="external-source">
           <option value="qq" hidden>QQ 收藏</option>
           <option value="wechat" hidden>微信收藏</option>
-          <option value="douyin">抖音收藏表情</option>
           <option value="xiaohongshu">小红书私信表情</option>
           <option value="telegram">Telegram 表情包</option>
           <option value="local">本地表情文件</option>
         </select>
-        <p id="source-help"></p>
-        <div id="source-douyin-fields">
-          <label for="douyin-cookie">抖音网页版登录 Cookie</label>
-          <input id="douyin-cookie" type="password" autocomplete="off" spellcheck="false" aria-describedby="source-help">
-          <button id="read-source-collection" class="primary" type="button">导出抖音收藏表情</button>
-        </div>
         <div id="source-telegram-fields" class="source-form" hidden>
-          <label for="telegram-source-link">Telegram 表情包链接</label>
-          <input id="telegram-source-link" type="url" placeholder="https://t.me/addstickers/…" spellcheck="false">
-          <label for="telegram-source-token">Telegram Bot Token</label>
+          <label for="telegram-source-token">Telegram 本地密码（如有）</label>
           <input id="telegram-source-token" type="password" autocomplete="off" spellcheck="false">
-          <button id="read-source-pack" class="primary" type="button">读取表情包</button>
+          <button id="read-source-pack" class="primary" type="button">读取本机缓存（无需联网）</button>
         </div>
         <button id="export-source-account" class="primary" type="button" hidden>导出当前账号收藏</button>
         <div id="source-local-actions" class="source-local-actions">

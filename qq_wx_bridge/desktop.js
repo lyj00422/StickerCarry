@@ -34,9 +34,9 @@ for (const source of ['douyin', 'xiaohongshu']) {
   }
 }
 const sourceHelp = {
-  douyin: '用网页登录 Cookie 读取个人收藏，也可选择 OhMyMeme 等工具导出的表情文件。',
-  xiaohongshu: '选择「小红书私信导出助手」保存的 ZIP 或完整备份文件夹。仅读取其中的原生大表情。',
-  telegram: '输入表情包链接和 Bot Token 读取静态贴纸，也可以选择 OhMyMeme 导出的表情文件。',
+  douyin: '点击左上角“登录抖音账号”并扫码。检测到登录后网页会自动关闭，按钮变绿；点击它读取收藏。可切换账号后读取其他账号。',
+  xiaohongshu: '',
+  telegram: '',
   qq: '登录 QQ 并导出当前账号的收藏表情。',
   wechat: '登录微信并导出当前账号的收藏表情。',
   local: '选择 PNG、JPEG、GIF、WebP 图片、ZIP 压缩包或图片文件夹。',
@@ -68,6 +68,9 @@ let libraryRequest = 0;
 let previewGeneration = 0;
 let loginGeneration = 0;
 let loginIntent = null;
+let douyinReady = false;
+let douyinAccount = '';
+let douyinStatusBusy = false;
 
 const loginMessages = {
   idle: '等待登录', preparing: '正在准备 QQ 运行文件，首次使用可能需要下载…',
@@ -80,24 +83,26 @@ const loginMessages = {
   cancelled: '登录已取消', needs_login: '需要扫码登录',
 };
 const errorMessages = {
-  telegram_pack_link_invalid: '请输入 t.me/addstickers 或 t.me/addemoji 表情包链接。',
-  telegram_token_invalid: 'Telegram Bot Token 无效，请检查 BotFather 提供的值。',
-  telegram_bot_username_unsupported: 'Telegram 表情包链接不允许连续下划线，请使用用户名不含连续下划线的机器人。',
-  telegram_owner_invalid: '请输入目标 Telegram 账号的数字 ID。',
-  telegram_owner_unavailable: 'Telegram 找不到目标用户。请检查数字 ID，并在目标账号中先启动这个机器人。',
-  telegram_title_invalid: '表情包名称须为 1 至 64 个字符。',
-  telegram_selection_limit: '每次可选 1 至 50 张表情创建一个 Telegram 表情包。',
-  telegram_pack_not_found: '找不到这个 Telegram 表情包，请重新读取。',
-  telegram_pack_no_files: '这个表情包没有可保存的静态贴纸。',
-  telegram_zip_path_invalid: '请将 ZIP 保存到本次临时导出目录以外的位置。',
-  telegram_sticker_unsupported: '此链路目前只支持静态贴纸。',
-  telegram_sticker_too_large: '贴纸超过 Telegram 的 512 KB 限额。',
-  telegram_no_static_stickers: '所选文件没有可创建为贴纸的静态图片。',
-  telegram_network_error: '连接 Telegram 失败，请检查网络后重试。',
+  telegram_desktop_not_found: '未找到已登录的 Telegram Desktop。',
+  telegram_local_data_locked: '无法读取 Telegram 本机资料，请检查登录状态和本地密码。',
+  telegram_source_write_failed: '无法保存 Telegram 贴纸文件。',
+  task_failed: '任务意外中断，请重试；若再次发生，请把此提示发给我。',
+  telegram_network_error: '连接 Telegram 失败，请检查网络。',
   telegram_rate_limited: 'Telegram 请求过于频繁，请稍后重试。',
+  telegram_token_invalid: 'Telegram Bot Token 无效。',
+  telegram_bot_username_unsupported: 'Telegram 机器人用户名不受支持。',
+  telegram_owner_invalid: 'Telegram 用户数字 ID 无效。',
+  telegram_owner_unavailable: '无法找到 Telegram 目标用户，请先在目标账号启动机器人。',
+  telegram_title_invalid: '表情包名称须为 1 至 64 个字符。',
+  telegram_selection_limit: '每个 Telegram 表情包最多选择 50 张。',
+  telegram_pack_not_found: '找不到 Telegram 表情包。',
+  telegram_pack_no_files: '没有可保存的贴纸。',
+  telegram_zip_path_invalid: '请选择应用临时目录以外的位置。',
+  telegram_sticker_unsupported: '当前不支持此贴纸格式。',
+  telegram_sticker_too_large: '贴纸超过 Telegram 的 512 KB 限制。',
+  telegram_no_static_stickers: '没有可创建为贴纸的图片。',
   telegram_response_invalid: 'Telegram 返回了无法识别的响应。',
-  telegram_request_failed: 'Telegram 拒绝了请求，请检查表情包信息后重试。',
-  telegram_download_failed: 'Telegram 贴纸文件下载失败。',
+  telegram_request_failed: 'Telegram 拒绝了请求，请检查表情包信息。',
   telegram_pack_mismatch: 'Telegram 返回的表情包与本次选择不一致。',
   native_backend_unavailable: '微信组件未安装，请按项目说明安装后重试',
   native_store_error: '无法打开微信资料，请检查资料目录或关闭正在使用它的应用',
@@ -118,7 +123,8 @@ const errorMessages = {
   source_archive_invalid: '无法打开这个 ZIP 文件。',
   source_write_failed: '无法保存图片到本次导入目录。',
   source_image_unsupported: '未读到支持的图片格式。',
-  douyin_login_required: '无法确认抖音登录，请检查网页版 Cookie。',
+  douyin_login_required: '未读取到抖音登录 Cookie。请在应用内的抖音窗口完成登录后重试。',
+  douyin_login_window_missing: '请先打开抖音登录窗口。',
   douyin_collection_unavailable: '抖音暂未返回收藏表情列表，可改用已导出的文件。',
   douyin_image_unavailable: '抖音表情原件下载失败。',
   xhs_backup_invalid: '无法识别小红书私信备份，请选择完整的 ZIP 或备份文件夹。',
@@ -224,7 +230,6 @@ function renderConnection(platform) {
   const app = platforms[platform].short;
   const label = connectionLabels[session.state] || '未连接';
   const account = session.state === 'succeeded' ? session.account : '';
-  if (platform === 'qq') setText('qq-account', 'QQ ' + (account || label));
   const button = el(`${platform}-connect`);
   const state = el(`${platform}-session`);
   setText(state.id, label);
@@ -232,6 +237,46 @@ function renderConnection(platform) {
   const name = `${app} ${label}${account ? ` · ${account}` : ''}`;
   button.setAttribute('aria-label', name);
   button.title = session.code ? `${name}\n${describe(session.code)}` : name;
+  renderRoleConnections();
+}
+
+function renderRoleConnections() {
+  const routeInfo = routes[route];
+  if (!routeInfo) return;
+  const roles = [
+    { id: 'source', platform: routeInfo.source, label: '导出' },
+    { id: 'target', platform: routeInfo.target, label: '导入' },
+  ];
+  for (const role of roles) {
+    const button = el(`${role.id}-connect`);
+    const platform = platforms[role.platform];
+    const roleLabel = el(`${role.id}-role`);
+    const platformLabel = el(`${role.id}-platform`);
+    const state = el(`${role.id}-session`);
+    setText(roleLabel.id, role.label);
+    setText(platformLabel.id, platform.name);
+    if (!Object.hasOwn(sessions, role.platform)) {
+      const isTelegramTarget = role.id === 'target' && role.platform === 'telegram';
+      button.hidden = !isTelegramTarget;
+      if (!isTelegramTarget) continue;
+      setText(state.id, '需 Bot Token');
+      state.dataset.state = 'external';
+      button.disabled = busy || favoritesLoading;
+      button.title = `${role.label} · ${platform.name} · 需 Bot Token`;
+      button.setAttribute('aria-label', button.title);
+      continue;
+    }
+    button.hidden = false;
+    const session = sessions[role.platform];
+    const status = connectionLabels[session.state] || '未连接';
+    const account = session.state === 'succeeded' ? ` · ${session.account || ''}` : '';
+    setText(state.id, status + account);
+    state.dataset.state = session.state;
+    button.disabled = busy || favoritesLoading;
+    const name = `${role.label} · ${platform.name} ${status}${account}`;
+    button.title = session.code ? `${name}\n${describe(session.code)}` : name;
+    button.setAttribute('aria-label', name);
+  }
 }
 
 function updateConnection(platform, status) {
@@ -277,35 +322,8 @@ function invalidateNavigation() {
   loginIntent = null;
 }
 
-function openAccountChoices(platform) {
-  const id = platform === 'qq' ? 'qq-to-qq' : 'wechat-to-wechat';
-  const dialog = document.createElement('dialog');
-  dialog.className = 'account-choice-dialog';
-  const title = document.createElement('h2');
-  title.textContent = `${platforms[platform].name}账号`;
-  const description = document.createElement('p');
-  description.textContent = `同平台不同账号迁移：先导出来源账号收藏，再登录另一个${platforms[platform].name}账号导入。`;
-  const actions = document.createElement('div');
-  actions.className = 'account-choice-actions';
-  const transfer = document.createElement('button');
-  transfer.type = 'button';
-  transfer.className = 'primary';
-  transfer.textContent = '不同账号之间迁移';
-  transfer.addEventListener('click', () => { dialog.close(); openDirection(id); });
-  const manage = document.createElement('button');
-  manage.type = 'button';
-  manage.textContent = '管理当前账号收藏';
-  manage.addEventListener('click', () => { dialog.close(); openDirection(platform === 'qq' ? 'to-qq' : 'wechat'); });
-  const close = document.createElement('button');
-  close.type = 'button';
-  close.className = 'quiet';
-  close.textContent = '关闭';
-  close.addEventListener('click', () => dialog.close());
-  actions.append(transfer, manage);
-  dialog.append(title, description, actions, close);
-  document.body.append(dialog);
-  dialog.addEventListener('close', () => dialog.remove(), { once: true });
-  dialog.showModal();
+function enterAccountTransfer(platform) {
+  openDirection(platform === 'qq' ? 'qq-to-qq' : 'wechat-to-wechat');
 }
 
 function openDirection(id, focus = el('folder-title')) {
@@ -331,23 +349,26 @@ function openDirection(id, focus = el('folder-title')) {
   setText('route-target', platforms[platform].short);
   el('route-source').dataset.platform = source;
   el('route-target').dataset.platform = platform;
-  const directionAction = accountTransfer || external || publishing ? '选择迁移方向' : '切换导入方向';
+  const directionAction = accountTransfer || external || publishing ? '返回迁移方向' : '切换导入方向';
   el('direction-toggle').title = directionAction;
   el('direction-toggle').setAttribute('aria-label', `${sourceName} 到 ${platforms[platform].short}，${directionAction}`);
   const sourceAction = {
-    telegram: '读取 Telegram 表情包', douyin: '读取抖音收藏', xiaohongshu: '读取小红书备份',
+    telegram: '读取 Telegram 贴纸', douyin: '读取抖音收藏', xiaohongshu: '读取小红书备份',
   };
-  setText('export', external ? sourceAction[source]
+  const isDouyin = source === 'douyin';
+  setText('export', isDouyin ? (douyinReady ? '读取抖音收藏' : '登录抖音账号')
+    : external ? sourceAction[source]
     : accountTransfer ? '导出当前账号收藏' : platforms[source].exportLabel);
-  el('transfer-accounts').hidden = publishing || (!accountTransfer && !external);
-  el('transfer-source').hidden = external;
-  el('add').hidden = accountTransfer || external;
-  el('add-external').hidden = accountTransfer;
-  el('manage-favorites').hidden = accountTransfer || external || publishing;
-  el('qq-account').hidden = accountTransfer || external || publishing;
+  el('export').classList.toggle('douyin-ready', isDouyin && douyinReady);
+  el('change-douyin-account').hidden = !isDouyin || !douyinReady;
+  el('add').hidden = false;
+  el('manage-favorites').hidden = publishing || !['qq', 'wechat'].includes(platform) || external;
+  el('qq-account').hidden = true;
+  el('platform-sessions').hidden = false;
   for (const key of Object.keys(sessions)) {
-    el(`${key}-connect`).hidden = publishing ? key !== source : (accountTransfer || external) && key !== platform;
+    el(`${key}-connect`).hidden = true;
   }
+  renderRoleConnections();
   el('import-filter').hidden = publishing;
   const selectLabel = publishing ? '全选当前文件夹表情' : '全选当前目录待导入表情';
   el('select-folder').setAttribute('aria-label', selectLabel);
@@ -362,7 +383,7 @@ function openDirection(id, focus = el('folder-title')) {
   renderGrid();
   showScreen('workspace', focus);
   void loadLibrary();
-  if (external) openSourceDialog(source);
+  if (external && source !== 'douyin') openSourceDialog(source);
 }
 
 function showQr(visible) {
@@ -379,6 +400,23 @@ function returnFromLogin(focus) {
 
 function showWorkspaceFocus(focus) {
   showScreen('workspace', focus && !focus.disabled ? focus : el('folder-title'));
+}
+
+function openRoleAccount(role, trigger) {
+  const platform = routes[route][role];
+  if (!Object.hasOwn(sessions, platform)) {
+    if (platform === 'telegram' && role === 'target') {
+      if (selection.size) openTelegramDialog([...selection]);
+      else message('选择 Telegram 贴纸后，使用 Bot Token 创建贴纸包。');
+    }
+    return;
+  }
+  const session = sessions[platform];
+  if (session.state !== 'succeeded' && session.state !== 'reconnecting') {
+    void signIn(platform, null, trigger);
+  } else {
+    openAccount(platform, trigger);
+  }
 }
 
 function openAccount(platform, trigger) {
@@ -528,10 +566,6 @@ function updateControls() {
     const destination = source || isExternal() ? targetLogin() : null;
     const onSource = Boolean(source && source === destination);
     canImport = Boolean(destination && !onSource && (source || isExternal()));
-    setText('transfer-source', `来源账号 · ${source || '待导出'}`);
-    setText('transfer-target', `目标账号 · ${onSource ? '待切换' : destination || '待登录'}`);
-    setText('switch-target', destination ? '切换目标账号' : '登录目标账号');
-    el('switch-target').disabled = locked || (accountTransfer && !source);
   }
   setText('selection', selection.size ? `已选 ${selection.size} 张` : '');
   el('register').disabled = locked || !canImport || !selection.size;
@@ -539,7 +573,6 @@ function updateControls() {
   el('select-folder').disabled = locked || !items.some(item => !item.imported);
   el('clear').disabled = !selection.size;
   el('export').disabled = locked || favoritesLoading || managing;
-  el('add-external').disabled = locked || favoritesLoading || managing;
   const pack = library.folders.find(item => item.path === folder && item.source === 'telegram' && item.depth === 1);
   el('save-telegram-pack').hidden = routes[route].source !== 'telegram' || !pack?.count;
   el('save-telegram-pack').disabled = locked;
@@ -547,7 +580,7 @@ function updateControls() {
   el('qq-account').disabled = busy || favoritesLoading;
   if (managing) renderFavoriteControls();
   for (const id of ['add', 'reload']) el(id).disabled = locked;
-  for (const id of ['home', 'direction-toggle', 'qq-connect', 'wechat-connect']) el(id).disabled = busy || favoritesLoading;
+  for (const id of ['home', 'direction-toggle', 'source-connect', 'target-connect']) el(id).disabled = busy || favoritesLoading;
 }
 
 function updateEmptyState() {
@@ -558,8 +591,12 @@ function updateEmptyState() {
   } else if (loadFailed) {
     setText('empty-title', '无法读取表情库');
   } else if (folder === null) {
-    setText('empty-title', target === 'telegram' ? '添加或导出表情后，选择静态图片创建 Telegram 表情包。'
-      : isExternal() ? sourceHelp[routes[route].source] : isAccountTransfer()
+    setText('empty-title', target === 'telegram' ? '选择要创建贴纸包的图片。' : isExternal()
+      ? routes[route].source === 'douyin'
+        ? (douyinReady ? `已登录抖音账号 ${douyinAccount}。点击左上角绿色按钮读取收藏；需要其他账号时点“切换抖音账号”。`
+          : sourceHelp.douyin)
+        : (sourceHelp[routes[route].source] || '暂无表情')
+      : isAccountTransfer()
       ? '先导出来源账号的收藏，再登录另一个账号导入。'
       : '可直接导出收藏，或从左侧选择文件夹。');
   } else if (filter !== 'all') {
@@ -720,7 +757,7 @@ function refreshLibrary() {
   return loadLibrary();
 }
 
-async function run(kind, input) {
+async function run(kind, input, preparedStart = null) {
   if (busy) return;
   const registerArgs = [input, target];
   if (kind === 'register' && isAccountTransfer()) {
@@ -746,18 +783,17 @@ async function run(kind, input) {
     register: '正在添加到收藏…',
     favorites: '正在应用收藏修改…',
     external: '正在读取来源图片…',
-    telegram_pack: '正在准备 Telegram 表情包…',
     save_telegram_pack: '正在保存 Telegram 表情包…',
   }[kind] || '正在导出原图…');
   try {
-    let start;
-    if (kind === 'export') start = await api().export_qq();
-    else if (kind === 'favorites') start = await api().apply_favorite_changes(target, savedFavorites.revision, favoriteDraft.map(item => item.id));
-    else if (kind === 'export_wechat') start = await api().export_wechat();
-    else if (kind === 'external') start = await api().import_external(...input);
-    else if (kind === 'telegram_pack') start = await api().create_telegram_pack(...input);
-    else if (kind === 'save_telegram_pack') start = await api().save_telegram_pack(input);
-    else start = await api().register(...registerArgs);
+    let start = preparedStart ? await preparedStart : null;
+    if (!start && kind === 'export') start = await api().export_qq();
+    else if (!start && kind === 'favorites') start = await api().apply_favorite_changes(target, savedFavorites.revision, favoriteDraft.map(item => item.id));
+    else if (!start && kind === 'export_wechat') start = await api().export_wechat();
+    else if (!start && kind === 'external') start = await api().import_external(...input);
+    else if (!start && kind === 'telegram_pack') start = await api().create_telegram_pack(...input);
+    else if (!start && kind === 'save_telegram_pack') start = await api().save_telegram_pack(input);
+    else if (!start) start = await api().register(...registerArgs);
     if (start.cancelled) { message(''); return; }
     if (!start.ok) throw new Error(describe(start.error));
     while (true) {
@@ -848,6 +884,7 @@ async function finishTask(kind, task) {
   }
   if (kind === 'external') {
     if (result.error) throw new Error(describe(result.error));
+    const failures = Array.isArray(result.failed) ? result.failed : [];
     if (result.folder) {
       if (folder !== result.folder) selection.clear();
       folder = result.folder;
@@ -856,10 +893,10 @@ async function finishTask(kind, task) {
       await loadLibrary();
     }
     const summary = result.ok
-      ? `已添加 ${result.added} 张，复用 ${result.reused} 张，失败 ${result.failed.length} 项`
+      ? `已添加 ${result.added ?? 0} 张，复用 ${result.reused ?? 0} 张，失败 ${failures.length} 项`
       : '这次未添加图片';
-    message((result.cancelled ? '已停止 · ' : '') + summary, loadFailed || result.failed.length > 0);
-    showErrors(result.failed);
+    message((result.cancelled ? '已停止 · ' : '') + summary, loadFailed || failures.length > 0);
+    showErrors(failures);
     return;
   }
   if (result.folder) {
@@ -1215,8 +1252,8 @@ el('favorites-move').addEventListener('click', () => {
 el('favorites-position').addEventListener('keydown', event => {
   if (event.key === 'Enter') el('favorites-move').click();
 });
-el('qq-account').addEventListener('click', event => openAccount('qq', event.currentTarget));
-el('switch-target').addEventListener('click', event => openAccount(target, event.currentTarget));
+el('source-connect').addEventListener('click', event => openRoleAccount('source', event.currentTarget));
+el('target-connect').addEventListener('click', event => openRoleAccount('target', event.currentTarget));
 el('logout').addEventListener('click', async event => {
   const platform = accountDialogPlatform;
   const button = event.currentTarget;
@@ -1378,7 +1415,7 @@ function renderRouteMap() {
   });
   for (const platform of ['qq', 'wechat']) {
     const button = el(`${platform}-node`);
-    button.addEventListener('click', () => openAccountChoices(platform));
+    button.addEventListener('click', () => enterAccountTransfer(platform));
   }
 }
 
@@ -1416,35 +1453,86 @@ function openSourceDialog(preset) {
   updateSourceDialog();
   el('source-dialog').showModal();
 }
-el('add-external').addEventListener('click', () => openSourceDialog());
-el('export').addEventListener('click', event => {
+el('export').addEventListener('click', async event => {
   const source = routes[route].source;
-  if (isExternal()) {
-    openSourceDialog(source);
+  if (source === 'douyin') {
+    if (douyinReady) {
+      void run('external', null, api().start_douyin_collection());
+      return;
+    }
+    try {
+      const result = await api().open_douyin_login();
+      if (!result.ok) throw new Error(result.error || 'douyin_login_window_missing');
+      setText('export', '等待抖音扫码登录…');
+      setText('empty-title', '请在左上角抖音按钮登录账号并扫码。检测到登录后，网页会自动关闭，按钮变绿；再点它读取收藏。');
+      void watchDouyinLogin();
+    } catch (error) {
+      message(describe(error.message), true);
+    }
     return;
   }
+  if (isExternal()) return;
   signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), event.currentTarget);
 });
+el('change-douyin-account').addEventListener('click', async () => {
+  douyinReady = false;
+  douyinAccount = '';
+  folder = null;
+  selection.clear();
+  renderFolders();
+  renderGrid();
+  el('export').classList.remove('douyin-ready');
+  setText('export', '等待登录另一个抖音账号…');
+  el('change-douyin-account').hidden = true;
+  updateEmptyState();
+  try {
+    const result = await api().open_douyin_login(true);
+    if (!result.ok) throw new Error(result.error || 'douyin_login_window_missing');
+    setText('empty-title', '请在左上角抖音按钮登录另一个账号并扫码。');
+    void watchDouyinLogin();
+  } catch (error) {
+    message(describe(error.message), true);
+  }
+});
+async function watchDouyinLogin() {
+  const generation = ++douyinStatusBusy;
+  while (generation === douyinStatusBusy && !douyinReady && isExternal() && routes[route].source === 'douyin') {
+    await wait(900);
+    try {
+      const status = await api().douyin_login_status();
+      if (generation !== douyinStatusBusy) return;
+      if (status.state === 'ready') {
+        douyinReady = true;
+        douyinAccount = status.account || '';
+        setText('export', `读取抖音收藏 · ${douyinAccount}`);
+        el('export').classList.add('douyin-ready');
+        el('change-douyin-account').hidden = false;
+        setText('empty-title', '抖音已登录。点击左上角绿色按钮读取该账号收藏；需要其他账号时点旁边的“切换抖音账号”。');
+        updateEmptyState();
+        return;
+      }
+      if (status.state === 'idle') {
+        setText('export', '登录抖音账号');
+        el('export').classList.remove('douyin-ready');
+        setText('empty-title', '抖音登录窗口已关闭。点击左上角“登录抖音账号”重新登录。');
+        return;
+      }
+    } catch { await wait(1200); }
+  }
+}
 el('save-telegram-pack').addEventListener('click', () => void run('save_telegram_pack', folder));
 function updateSourceDialog() {
   const source = el('external-source').value;
   const account = source === 'qq' || source === 'wechat';
-  setText('source-help', sourceHelp[source]);
-  el('source-douyin-fields').hidden = source !== 'douyin';
   el('source-telegram-fields').hidden = source !== 'telegram';
   el('export-source-account').hidden = !account;
   el('source-local-actions').hidden = account;
-  el('read-source-collection').disabled = !el('douyin-cookie').value.trim();
-  el('read-source-pack').disabled = !el('telegram-source-link').value.trim() || !el('telegram-source-token').value.trim();
+  el('read-source-pack').disabled = false;
   setText('read-source-files', source === 'xiaohongshu' ? '选择私信 ZIP' : '选择图片或 ZIP');
   setText('read-source-folder', source === 'xiaohongshu' ? '选择备份文件夹' : '选择文件夹');
 }
-el('external-source').addEventListener('change', updateSourceDialog);
-el('douyin-cookie').addEventListener('input', updateSourceDialog);
-el('telegram-source-link').addEventListener('input', updateSourceDialog);
 el('telegram-source-token').addEventListener('input', updateSourceDialog);
 el('source-dialog').addEventListener('close', () => {
-  el('douyin-cookie').value = '';
   el('telegram-source-token').value = '';
   updateSourceDialog();
 });
@@ -1454,21 +1542,11 @@ el('export-source-account').addEventListener('click', () => {
   void signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), el('export'));
 });
 el('read-source-pack').addEventListener('click', () => {
-  const token = el('telegram-source-token').value.trim();
-  const link = el('telegram-source-link').value.trim();
+  const passcode = el('telegram-source-token').value;
   el('telegram-source-token').value = '';
   el('source-dialog').close();
-  void run('external', ['telegram', 'pack', token, link]);
+  void run('external', ['telegram', 'desktop', passcode]);
 });
-for (const mode of ['collection', 'files', 'folder']) {
-  el(`read-source-${mode}`).addEventListener('click', () => {
-    const source = el('external-source').value;
-    const cookie = mode === 'collection' ? el('douyin-cookie').value : '';
-    el('douyin-cookie').value = '';
-    el('source-dialog').close();
-    void run('external', [source, mode, cookie]);
-  });
-}
 let telegramSelection = [];
 function openTelegramDialog(ids) {
   if (!ids.length || ids.length > 50) {

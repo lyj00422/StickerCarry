@@ -3,6 +3,7 @@
 - QQNT 原图读取和微信原图格式识别改编自 OhMyMeme 的 `src/qqnt_extract.py` 和 `src/wechat_probe.py`。QQ 提取逻辑的上游为 QQFavoriteExtract。 [OhMyMeme（GPL-3.0）](https://github.com/OhMyMeme/OhMyMeme) · [QQFavoriteExtract](https://github.com/VanillaNahida/QQFavoriteExtract)
 - 抖音收藏读取从 OhMyMeme 的 `src/douyin.py` 提取。保留原下载器的请求参数、分页和动图优先逻辑，接入本项目的会话、任务和文件校验。签名源码源自 JoeanAmier/TikTokDownloader，由 Evil0ctal 和 tool-douyin-emoji 等修改，保留了原作者和 GPL-3.0 声明。这里以 Python 的 SM3 实现替代 gmssl。 [OhMyMeme 固定源码版本](https://github.com/OhMyMeme/OhMyMeme/tree/e18b4f82b362feb85300a1d28b720d3d8d96a6e3/src)
 - 迁移关系图的平台标识来自 [Simple Icons](https://github.com/simple-icons/simple-icons)（CC0-1.0）。品牌标识归各自权利人所有。
+- - Telegram Desktop 本地缓存解密和贴纸格式识别改编自 OhMyMeme `src/tg_stickers.py`，上游版本固定为 `5abe8bbfacbdbd5cf135c6d5113a912bd03cfaa7`。应用只读取本机缓存，不连接 Telegram 服务或修改 Telegram 资料。 [固定上游版本](https://github.com/OhMyMeme/OhMyMeme/tree/5abe8bbfacbdbd5cf135c6d5113a912bd03cfaa7) · [GPL-3.0 许可](https://github.com/OhMyMeme/OhMyMeme/blob/5abe8bbfacbdbd5cf135c6d5113a912bd03cfaa7/LICENSE)
 
 - 小红书私信表情读取复用 xhs-dm-exporter 的 `large-expression` 分类和已保存附件映射。项目只接入备份读取，表情识别及备份由上游浏览器脚本完成。 [xhs-dm-exporter 固定源码版本（GPL-3.0）](https://github.com/Takami-You/xhs-dm-exporter/blob/2c953dda09c86af2a57ec52b66edd5435669b23e/xhs-dm-exporter.user.js)
 - 抖音来源使用 curl_cffi，Windows 包会附上其安装元数据中的许可声明。 [curl_cffi](https://github.com/lexiforest/curl_cffi)

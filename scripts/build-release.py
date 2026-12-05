@@ -18,7 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "WeChat-QQ-Sticker"
 WEBVIEW2_INSTALLER = "MicrosoftEdgeWebview2Setup.exe"
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
-PYTHON_METADATA = {"Pillow": False, "curl_cffi": True, "pywebview": True, "qqwx_native": False}
+PYTHON_METADATA = {
+    "Pillow": False,
+    "curl_cffi": True,
+    "tgcrypto": False,
+    "pywebview": True,
+    "qqwx_native": False,
+}
 
 
 def main():

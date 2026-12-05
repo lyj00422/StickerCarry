@@ -5,7 +5,6 @@ import json
 import re
 from contextlib import closing
 from hashlib import sha256
-from pathlib import PurePosixPath
 
 from curl_cffi import CurlError, CurlMime
 from curl_cffi.requests import Session
@@ -16,18 +15,6 @@ from .sticker_api import MAX_SOURCE_BYTES, StickerApiError
 _API = "https://api.telegram.org"
 _STATIC_LIMIT = 512 * 1024
 MAX_SET_SIZE = 50
-
-
-def pack_name(link):
-    if isinstance(link, str):
-        match = re.fullmatch(
-            r"(?:https://)?(?:t\.me|telegram\.me)/(?:addstickers|addemoji)/"
-            r"([A-Za-z][A-Za-z0-9_]{0,63})/?(?:\?[^\s#]*)?",
-            link.strip(),
-        )
-        if match:
-            return match[1]
-    raise StickerApiError("telegram_pack_link_invalid")
 
 
 def validate_token(token):
@@ -86,66 +73,6 @@ class _Bot:
                 or not isinstance(result.get("stickers"), list)):
             raise StickerApiError("telegram_response_invalid")
         return result
-
-    def download_sticker(self, sticker):
-        file_id = sticker.get("file_id")
-        if not isinstance(file_id, str) or not file_id:
-            raise StickerApiError("telegram_response_invalid")
-        info = self.call("getFile", file_id=file_id)
-        if not isinstance(info, dict):
-            raise StickerApiError("telegram_response_invalid")
-        path = info.get("file_path")
-        if not isinstance(path, str) or not re.fullmatch(
-            r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:webp|png)", path
-        ):
-            raise StickerApiError("telegram_sticker_unsupported")
-        size = info.get("file_size", 0)
-        if not isinstance(size, int) or size < 0:
-            raise StickerApiError("telegram_response_invalid")
-        if size > MAX_SOURCE_BYTES:
-            raise StickerApiError("image_source_too_large")
-        url = f"{_API}/file/bot{self.token}/{path}"
-        data = bytearray()
-        try:
-            with self.session.stream("GET", url, timeout=20, allow_redirects=False) as response:
-                if response.status_code != 200:
-                    raise StickerApiError("telegram_download_failed")
-                for chunk in response.iter_content():
-                    data.extend(chunk)
-                    if len(data) > MAX_SOURCE_BYTES:
-                        raise StickerApiError("image_source_too_large")
-        except CurlError:
-            raise StickerApiError("telegram_network_error") from None
-        return PurePosixPath(path).suffix, bytes(data)
-
-
-def pack_stickers(token, name, should_stop):
-    """Adapt markeglseder/telegram-sticker-downloader's getStickerSet/getFile loop."""
-    validate_token(token)
-    with Session() as session:
-        bot = _Bot(session, token)
-        try:
-            stickers = bot.sticker_set(name)["stickers"]
-        except StickerApiError as error:
-            yield name, None, str(error)
-            return
-        for index, sticker in enumerate(stickers, 1):
-            if should_stop():
-                return
-            label = f"{name}-{index:03}"
-            if not isinstance(sticker, dict):
-                yield label, None, "telegram_response_invalid"
-                continue
-            if sticker.get("is_animated") or sticker.get("is_video"):
-                yield label, None, "telegram_sticker_unsupported"
-                continue
-            try:
-                extension, data = bot.download_sticker(sticker)
-            except StickerApiError as error:
-                yield label, None, str(error)
-            else:
-                yield label + extension, data, None
-
 
 def _static_sticker(path):
     if path.resolve() != path:

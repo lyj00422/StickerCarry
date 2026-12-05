@@ -13,11 +13,12 @@ from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 from PIL import Image, ImageOps
 
-from . import external_source, media, qq_bridge, qq_source, telegram_stickers, wechat_source
+from . import douyin_source, external_source, media, qq_bridge, qq_source, telegram_source, telegram_stickers, wechat_source
 from .qq_bridge import QQBridge
 from .pipeline import Pipeline
 from .sticker_api import (
@@ -75,6 +76,10 @@ class Desktop:
         self._login_path = None
         self._client_lock = threading.Lock()
         self._window = None
+        self._douyin_window = None
+        self._douyin_lock = threading.Lock()
+        self._douyin_cookie = ""
+        self._douyin_account = ""
         state = (
             Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
             / "QQ-WX-Bridge"
@@ -284,27 +289,127 @@ class Desktop:
             self._save_folders()
         return {"ok": True, "path": str(path)}
 
-    def import_external(self, source, mode, secret="", link=""):
+    def open_douyin_login(self, switch_account=False):
+        """打开抖音登录窗口；切换账号时清除本地抖音登录 Cookie。"""
+        import webview
+
+        with self._douyin_lock:
+            window = self._douyin_window
+            if window is not None and not window.events.closed.is_set():
+                if switch_account:
+                    self._douyin_cookie = self._douyin_account = ""
+                    window.clear_cookies()
+                    window.load_url("https://www.douyin.com/")
+                window.show()
+                return {"ok": True}
+            self._douyin_window = None
+            self._douyin_cookie = self._douyin_account = ""
+            self._douyin_window = webview.create_window(
+                "登录抖音 · www.douyin.com",
+                url="https://www.douyin.com/",
+                width=980,
+                height=760,
+                min_size=(720, 560),
+            )
+            if self._douyin_window is None:
+                return {"ok": False, "error": "douyin_login_window_missing"}
+            return {"ok": True}
+
+    def _close_douyin_window(self, *, clear_cookies=False):
+        if window is None or window.events.closed.is_set():
+            self._douyin_window = None
+            return
+        try:
+            if clear_cookies:
+                window.clear_cookies()
+        except Exception:
+            pass
+        try:
+            window.destroy()
+        except Exception:
+            pass
+
+    def cancel_douyin_login(self):
+        """关闭当前登录页，保留已确认的导出会话。"""
+        with self._douyin_lock:
+            self._close_douyin_window(clear_cookies=True)
+            if self._douyin_window is not None:
+                try:
+                    self._douyin_window.hide()
+                except Exception:
+                    pass
+
+    def douyin_login_status(self):
+        """确认网页登录成功后关闭窗口，只向前端返回状态。"""
+        with self._douyin_lock:
+            if self._douyin_cookie:
+                return {"state": "ready", "account": self._douyin_account}
+            window = self._douyin_window
+            if window is None or window.events.closed.is_set():
+                self._douyin_window = None
+                return {"state": "idle"}
+            if not window.events.loaded.is_set():
+                return {"state": "waiting"}
+            try:
+                url = urlsplit(str(window.get_current_url() or ""))
+                if url.scheme != "https" or url.hostname != "www.douyin.com" or url.port not in (None, 443):
+                    return {"state": "waiting"}
+                cookies = window.get_cookies() or []
+            except Exception:
+                return {"state": "waiting"}
+
+        values = {}
+        for cookie in cookies:
+            for name, morsel in cookie.items():
+                domain = morsel["domain"].lstrip(".").lower()
+                if domain in {"douyin.com", "www.douyin.com"}:
+                    values[name] = morsel.coded_value
+        if not (values.get("sessionid") or values.get("sessionid_ss")):
+            return {"state": "waiting"}
+        cookie_header = "; ".join(f"{name}={value}" for name, value in values.items())
+        try:
+            account_id = douyin_source.account_id(cookie_header)
+        except StickerApiError:
+            return {"state": "waiting"}
+        with self._douyin_lock:
+            if window is not self._douyin_window or window.events.closed.is_set():
+                return {"state": "idle"}
+            try:
+                window.clear_cookies()
+                window.hide()
+            except Exception:
+                pass
+            self._douyin_cookie = cookie_header
+            self._douyin_account = sha256(account_id.encode()).hexdigest()[:12]
+            return {"state": "ready", "account": self._douyin_account}
+
+    def start_douyin_collection(self):
+        """使用已确认的本机抖音会话启动收藏导出。"""
+        with self._douyin_lock:
+            cookie = self._douyin_cookie
+            account = self._douyin_account
+        if not cookie:
+            return {"ok": False, "error": "douyin_login_required"}
+        return self._import_external("douyin", "collection", cookie, account=account)
+
+    def import_external(self, source, mode, secret=""):
         """读取外部表情并加入临时表情库。"""
-        if source not in external_source.NAMES or mode not in {"files", "folder", "collection", "pack"}:
+        return self._import_external(source, mode, secret)
+
+    def _import_external(self, source, mode, secret="", *, account=""):
+        if source not in external_source.NAMES or mode not in {"files", "folder", "collection", "desktop"}:
             return {"ok": False, "error": "source_invalid"}
         paths = ()
-        cookie = token = pack = ""
+        cookie = ""
         if mode == "collection":
             if source != "douyin" or not isinstance(secret, str) or not secret.strip():
                 return {"ok": False, "error": "douyin_login_required"}
             if "\r" in secret or "\n" in secret:
                 return {"ok": False, "error": "douyin_login_required"}
             cookie = secret
-        elif mode == "pack":
-            if source != "telegram":
-                return {"ok": False, "error": "source_invalid"}
-            try:
-                pack = telegram_stickers.pack_name(link)
-                telegram_stickers.validate_token(secret)
-            except StickerApiError as error:
-                return {"ok": False, "error": str(error)}
-            token = secret
+        elif mode == "desktop":
+            if source != "telegram" or not isinstance(secret, str) or len(secret) > 256:
+                return {"ok": False, "error": "telegram_local_data_locked"}
         else:
             import webview
 
@@ -325,12 +430,30 @@ class Desktop:
 
         def run():
             output = self._export_root / _EXTERNAL_DIR / source
-            if pack:
-                output /= pack.lower()
+            if account and source == "douyin" and mode == "collection":
+                output /= f"账号-{account}"
+            if mode == "desktop":
+                output /= "Telegram 缓存"
             if output.resolve() != output:
                 raise StickerApiError("source_write_failed")
+            if mode == "desktop":
+                result = telegram_source.export_cache(
+                    output,
+                    passcode=secret,
+                    should_stop=self._stop.is_set,
+                    on_progress=self._progress,
+                )
+                skipped = [
+                    {"name": f"{item['name']}（{item['count']} 项）", "error": item["reason"]}
+                    for item in result["skipped"]
+                ]
+                return {
+                    **result,
+                    "failed": result["failed"] + skipped,
+                    "folder": str(output),
+                }
             result = external_source.collect(
-                source, output, paths=paths, cookie=cookie, token=token, pack=pack,
+                source, output, paths=paths, cookie=cookie,
                 should_stop=self._stop.is_set, on_progress=self._progress,
             )
             return {**result, "folder": str(output)} if result["ok"] else result
@@ -548,6 +671,13 @@ class Desktop:
                                         "path": str(pack), "name": pack.name, "count": 0,
                                         "external": True, "source": source, "depth": 1,
                                     }
+                        elif source == "douyin":
+                            for account_folder in sorted(folder.iterdir()):
+                                if account_folder.is_dir() and account_folder.resolve() == account_folder:
+                                    sections[account_folder] = {
+                                        "path": str(account_folder), "name": account_folder.name, "count": 0,
+                                        "external": True, "source": source, "depth": 1,
+                                    }
             for folder in local_folders:
                 if root is not None and folder.is_relative_to(root):
                     continue
@@ -731,6 +861,8 @@ class Desktop:
                 result = action()
             except (OSError, StickerApiError, ValueError) as error:
                 result["error"] = str(error)
+            except Exception:
+                result["error"] = "task_failed"
             finally:
                 with self._lock:
                     self._status.update(running=False, result=result)
@@ -898,6 +1030,10 @@ class Desktop:
         """停止提交后续表情。"""
         self._stop.set()
 
+    def _close(self):
+        self.stop()
+        self.cancel_douyin_login()
+
 
 def _desktop_html():
     template = Path(__file__).with_name("desktop.html").read_text(encoding="utf-8")
@@ -932,9 +1068,10 @@ def launch(args):
                     min_size=(800, 540),
                     background_color="#fafafb",
                 )
-                api._window.events.closed += api.stop
+                api._window.events.closed += api._close
                 webview.start(
-                    gui="edgechromium", icon=str(Path(__file__).with_name("app-icon.ico"))
+                    gui="edgechromium", private_mode=True,
+                    icon=str(Path(__file__).with_name("app-icon.ico")),
                 )
     except StickerApiError:
         print("桌面应用已运行")

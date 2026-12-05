@@ -7,6 +7,7 @@ selection are extracted from src/douyin.py. See THIRD_PARTY_NOTICES.md.
 import random
 import string
 import time
+from contextlib import contextmanager
 from urllib.parse import quote, urlencode
 
 from curl_cffi import requests
@@ -121,8 +122,8 @@ def _collection_pages(session, should_stop):
         visited.add(cursor)
 
 
-def collection(cookie, *, should_stop):
-    """Yield media references from the separately authenticated Douyin session."""
+@contextmanager
+def _session(cookie):
     cookies = {}
     for entry in cookie.split(";"):
         name, sep, value = entry.strip().partition("=")
@@ -136,10 +137,48 @@ def collection(cookie, *, should_stop):
     with requests.Session(impersonate="chrome124", headers=_HEADERS) as session:
         for name, value in cookies.items():
             session.cookies.set(name, value, domain=".douyin.com")
+        yield session
+
+
+def _self_profile(session):
+    return _read_page(
+        session, _API_SELF, {"device_platform": "webapp", "aid": "6383"},
+        "douyin_login_required",
+    )
+
+
+def account_id(cookie):
+    """Confirm the signed-in account before making its collection available."""
+    with _session(cookie) as session:
+        data = _self_profile(session)
+    user = data.get("user")
+    if not isinstance(user, dict):
+        profile = data.get("data")
+        user = profile.get("user") if isinstance(profile, dict) else None
+    if isinstance(user, dict):
+        for key in ("uid", "user_id", "sec_uid"):
+            value = user.get(key)
+            if isinstance(value, (str, int)) and str(value) not in ("", "0"):
+                return str(value)
+        for key in ("uid", "user_id"):
+            value = data.get(key)
+            if isinstance(value, (str, int)) and str(value) not in ("", "0"):
+                return str(value)
+    cookies = dict(
+        entry.strip().partition("=")[::2]
+        for entry in cookie.split(";")
+        if "=" in entry
+    )
+    stable_id = cookies.get("uid_tt") or cookies.get("uid_tt_ss")
+    if stable_id:
+        return stable_id
+    raise StickerApiError("douyin_login_required")
+
+
+def collection(cookie, *, should_stop):
+    """Yield media references from the separately authenticated Douyin session."""
+    with _session(cookie) as session:
         if should_stop():
             return
-        _read_page(
-            session, _API_SELF, {"device_platform": "webapp", "aid": "6383"},
-            "douyin_login_required",
-        )
+        _self_profile(session)
         yield from _collection_pages(session, should_stop)

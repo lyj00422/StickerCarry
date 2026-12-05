@@ -12,17 +12,16 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from qq_wx_bridge import external_source, telegram_stickers
+from qq_wx_bridge import telegram_stickers
 
 
 TOKEN = '123456:TokenForLocalFixtureOnly'
 
 
 class TelegramStickerTests(unittest.TestCase):
-    def test_publish_readback_retry_and_import_over_http(self):
+    def test_publish_readback_retry_over_http(self):
         published = {}
         uploads = []
-        downloads = []
 
         class BotApi(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -61,19 +60,10 @@ class TelegramStickerTests(unittest.TestCase):
                     elif method == 'getStickerSet':
                         self.reply(400, b'{"ok":false,"error_code":400,"description":"Bad Request: STICKERSET_INVALID"}')
                         return
-                    elif method == 'getFile' and params['file_id'] == 'sample':
-                        result = {'file_path': 'stickers/file_1.webp'}
                     else:
                         self.reply(404, b'{"ok":false,"error_code":404}')
                         return
                 self.reply(200, json.dumps({'ok': True, 'result': result}).encode())
-
-            def do_GET(self):
-                downloads.append(self.path)
-                if self.path == f'/file/bot{TOKEN}/stickers/file_1.webp':
-                    self.reply(200, uploads[0]['sticker_1.webp'])
-                else:
-                    self.reply(404, b'')
 
         with (ThreadingHTTPServer(('127.0.0.1', 0), BotApi) as server,
               tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup):
@@ -105,11 +95,4 @@ class TelegramStickerTests(unittest.TestCase):
                 encoded = uploads[0]['sticker_1.webp']
                 with Image.open(io.BytesIO(encoded)) as image:
                     self.assertEqual((image.format, image.mode, image.size), ('WEBP', 'RGBA', (512, 256)))
-                published['stickers'].append({'file_id': 'animated', 'is_animated': True})
-                name = telegram_stickers.pack_name(result['url'])
-                output = root / 'imported'
-                imported = external_source.collect('telegram', output, token=TOKEN, pack=name, **controls)
-                self.assertEqual(imported['added'], 1)
-                self.assertEqual([item['error'] for item in imported['failed']], ['telegram_sticker_unsupported'])
-                self.assertEqual(downloads, [f'/file/bot{TOKEN}/stickers/file_1.webp'])
-                self.assertEqual(next(output.glob('*.webp')).read_bytes(), encoded)
+                self.assertEqual(len(uploads), 1)

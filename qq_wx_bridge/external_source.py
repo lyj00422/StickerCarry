@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import BadZipFile, ZipFile
 
-from . import media, telegram_stickers, xiaohongshu_source
+from . import media, xiaohongshu_source
 from .qq_source import image_format
 from .sticker_api import MAX_SOURCE_BYTES, StickerApiError
 
@@ -112,7 +112,7 @@ def _douyin_images(cookie, should_stop):
         yield "抖音收藏列表", None, str(error)
 
 
-def collect(source, output, *, paths=(), cookie="", token="", pack="", should_stop, on_progress):
+def collect(source, output, *, paths=(), cookie="", should_stop, on_progress):
     """Preserve original bytes, deduplicate each source on disk, and report failures."""
     output.mkdir(parents=True, exist_ok=True)
     added = reused = 0
@@ -121,9 +121,7 @@ def collect(source, output, *, paths=(), cookie="", token="", pack="", should_st
         path.stem.rsplit("-", 1)[-1]
         for path in output.iterdir() if path.suffix in IMAGE_EXTENSIONS and path.is_file()
     }
-    if pack:
-        images = telegram_stickers.pack_stickers(token, pack, should_stop)
-    elif cookie:
+    if cookie:
         images = _douyin_images(cookie, should_stop)
     elif source == "xiaohongshu":
         images = xiaohongshu_source.backup_stickers(paths, should_stop)
