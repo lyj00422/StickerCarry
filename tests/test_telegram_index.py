@@ -1,4 +1,5 @@
 """Synthetic binary fixtures based on the pinned upstream storage formats."""
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -152,7 +153,7 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(parsed[1].title, "猫🙂")
         self.assertEqual([d.id for d in parsed[1].documents], [2**63+5, 2, 3])
         self.assertEqual([d.position for d in parsed[1].documents], [1, 2, 3])
-        self.assertEqual([d.static for d in parsed[1].documents], [True, True, False])
+        self.assertEqual([d.extension for d in parsed[1].documents], [".webp", ".webp", ".webm"])
         self.assertEqual(parsed[2].total, 3)
         self.assertEqual(parsed[2].documents, ())
         self.assertEqual(index.document_key(parsed[1].documents[0]), (0x102, 2**63+5))
@@ -232,7 +233,7 @@ class ExportTests(unittest.TestCase):
         self.records = [
             sticker_set(100, "猫", [
                 document(99, len(self.red)), document(80, len(self.red)), document(2, len(self.blue)),
-                document(3, 123, mime="video/webm"),
+                document(3, 123, mime="image/png"),
             ]),
             sticker_set(200, "狗", [document(99, len(self.red)), document(10, len(self.green))]),
             sticker_set(300, "未加载", [], declared=2),
@@ -309,6 +310,9 @@ class ExportTests(unittest.TestCase):
         # A stray file from an older run must not bypass the manifest.
         stale = self.output / "pack-100/777.webp"
         stale.write_bytes(self.red)
+        legacy = self.output.parent / "Telegram legacy cache"
+        legacy.mkdir()
+        (legacy / "unrelated.webp").write_bytes(self.red)
         desktop = object.__new__(Desktop)
         desktop._export_root = root
         desktop._export_accounts = {}
@@ -339,6 +343,48 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(archive.namelist(), ["00001-99.webp", "00003-2.webp"])
             self.assertEqual(archive.read("00003-2.webp"), self.blue)
         self.assertFalse(desktop.save_telegram_pack(str(self.output))["ok"])
+        self.assertFalse(desktop.save_telegram_pack(str(legacy))["ok"])
+        self.assertNotIn(str(legacy), [folder["path"] for folder in library["folders"]])
+        for mode in ("desktop", "files", "folder"):
+            self.assertFalse(desktop.import_external("telegram", mode)["ok"])
+
+    def test_exports_animation_and_video_only_from_installed_sets(self):
+        tgs = gzip.compress(b'{"v":"5.5.2","layers":[]}')
+        webm = b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm"
+        fixtures = [(41, b"tgsdata", tgs, "application/x-tgsticker"),
+                    (12, b"webmdat", webm, "video/webm"),
+                    (17, b"uninstl", tgs, "application/x-tgsticker")]
+        documents = [document(doc_id, len(data), mime=mime) for doc_id, _, data, mime in fixtures]
+        self.records = [sticker_set(100, "Animations and video", documents[:2]),
+                        sticker_set(200, "Uninstalled", documents[2:])]
+        self.write_metadata([100])
+        log = header()
+        for doc_id, place, data, _ in fixtures:
+            log += store(doc_id, place, data)
+            entry = index.CacheEntry(place, len(data), index.xxh32(data))
+            tdef(self.cache.joinpath(*entry.parts), self.key, data)
+        tdef(self.cache / "binlog", self.key, log)
+
+        result = self.run_export()
+        self.assertEqual((result["pack_count"], result["added"], result["invalid"]), (1, 2, 0))
+        pack, = source.read_exported_packs(self.output.parent)
+        self.assertEqual([p.name for p in pack["images"]], ["41.tgs", "12.webm"])
+        self.assertEqual([p.read_bytes() for p in pack["images"]], [tgs, webm])
+        self.assertEqual(pack["positions"], {"41.tgs": 1, "12.webm": 2})
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows cache lock")
+    def test_read_only_binlog_mapping_while_windows_byte_range_is_locked(self):
+        import msvcrt
+
+        binlog = self.cache / "binlog"
+        with binlog.open("r+b", buffering=0) as writer:
+            msvcrt.locking(writer.fileno(), msvcrt.LK_NBLCK, 4)
+            try:
+                with self.assertRaises(PermissionError):
+                    binlog.read_bytes()
+                self.assertEqual(self.run_export()["added"], 3)
+            finally:
+                msvcrt.locking(writer.fileno(), msvcrt.LK_UNLCK, 4)
 
     def test_manifest_rejects_path_escape(self):
         self.run_export()

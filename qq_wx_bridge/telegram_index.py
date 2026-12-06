@@ -119,6 +119,13 @@ def installed_stickers_key(data):
     return installed
 
 
+STICKER_EXTENSIONS = {
+    "image/webp": ".webp",
+    "application/x-tgsticker": ".tgs",
+    "video/webm": ".webm",
+}
+
+
 @dataclass(frozen=True)
 class Document:
     id: int
@@ -126,7 +133,7 @@ class Document:
     mime: str
     size: int
     position: int
-    static: bool
+    extension: str
 
 
 @dataclass(frozen=True)
@@ -179,8 +186,10 @@ def _document(r, position):
     r.blob()  # inline thumbnail
     if not document_id or not 0 <= dc <= 255 or size > 0x7FFFFFFF:
         raise IndexFormatError("invalid document")
-    return Document(document_id, dc, mime, size, position,
-                    kind == 3 and dc > 0 and set_type in (0, 1, 2) and mime == "image/webp")
+    extension = ""
+    if kind == 3 and dc > 0 and set_type in (0, 1, 2):
+        extension = STICKER_EXTENSIONS.get(mime, "")
+    return Document(document_id, dc, mime, size, position, extension)
 
 
 def installed_packs(data):

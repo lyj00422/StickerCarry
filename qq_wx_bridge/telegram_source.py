@@ -3,9 +3,11 @@
 import hashlib
 import io
 import json
+import mmap
 import os
 import re
 import struct
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -16,8 +18,6 @@ from . import telegram_index as index
 from .qq_source import image_format
 from .sticker_api import StickerApiError
 
-_CACHE_DIRS = (Path("user_data/cache"), Path("user_data/media_cache"))
-_MAX_CACHE_FILES = 100_000
 ORDERED_FOLDER = "Telegram 已添加贴纸包"
 _PACK_MANIFEST = "packs.json"
 
@@ -182,16 +182,25 @@ def _decrypt_tdf(path, key):
     return _decrypt_local(payload[4:4 + size], key)
 
 
-def _decrypt_tdef(path, key):
+def _decrypt_tdef(path, key, *, live_index=False):
     from cryptography.hazmat.backends import default_backend
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-    with Path(path).open("rb") as stream:
-        if stream.read(4) != b"TDEF":
-            raise ValueError("invalid Telegram cache file")
-        salt = stream.read(64)
-        encrypted_header = stream.read(48)
-        body = stream.read(index.MAX_INDEX_BYTES + 1)
+    with Path(path).open("rb") as file:
+        stream = nullcontext(file)
+        if live_index and os.name == "nt":
+            # Telegram's Windows byte-range lock prevents stream reads. A
+            # read-only mapping can coexist with it. Snapshot checks still apply.
+            size = os.fstat(file.fileno()).st_size
+            if not 116 <= size <= index.MAX_INDEX_BYTES + 116:
+                raise index.IndexFormatError("invalid cache index size")
+            stream = mmap.mmap(file.fileno(), size, access=mmap.ACCESS_READ)
+        with stream as data:
+            if data.read(4) != b"TDEF":
+                raise ValueError("invalid Telegram cache file")
+            salt = data.read(64)
+            encrypted_header = data.read(48)
+            body = data.read(index.MAX_INDEX_BYTES + 1)
     if len(body) > index.MAX_INDEX_BYTES or len(salt) != 64 or len(encrypted_header) != 48:
         raise ValueError("truncated Telegram cache file")
     real_key = hashlib.sha256(key[:len(key) // 2] + salt[:32]).digest()
@@ -206,77 +215,6 @@ def _decrypt_tdef(path, key):
     if header[0] != 0 or hashlib.sha256(key + salt + header[:16]).digest() != header[16:]:
         raise ValueError("Telegram local password is incorrect or cache is invalid")
     return decrypt(body, len(encrypted_header) // 16)
-
-
-def _cache_files(tdata):
-    for relative in _CACHE_DIRS:
-        root = tdata / relative
-        if not root.is_dir() or root.is_symlink():
-            continue
-        for current, directories, files in os.walk(root, followlinks=False):
-            base = Path(current)
-            directories[:] = [name for name in directories if not (base / name).is_symlink()]
-            for name in files:
-                path = base / name
-                if not path.is_symlink() and path.is_file() and name not in {"version", "binlog", "maps", "maps0", "maps1"}:
-                    yield path
-
-
-def export_cache(output, *, passcode="", should_stop, on_progress):
-    """Extract cached WebP stickers locally, without contacting Telegram."""
-    tdata = find_tdata_path()
-    if tdata is None:
-        raise StickerApiError("telegram_desktop_not_found")
-    key_path = next((tdata / name for name in ("key_datas", "key_data") if (tdata / name).is_file()), None)
-    try:
-        key = _local_key(key_path, passcode)
-    except (OSError, ValueError, IndexError, struct.error):
-        raise StickerApiError("telegram_local_data_locked") from None
-    files = list(_cache_files(tdata))
-    if len(files) > _MAX_CACHE_FILES:
-        raise StickerApiError("telegram_cache_too_large")
-    if not files:
-        raise StickerApiError("telegram_stickers_not_cached")
-
-    output = Path(output).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    existing = {path.stem.rsplit("-", 1)[-1] for path in output.glob("*.webp")
-                if path.is_file() and not path.is_symlink()}
-    exported = reused = skipped = 0
-    failed = []
-    total = len(files)
-    for index, path in enumerate(files, 1):
-        if should_stop():
-            break
-        try:
-            if path.stat().st_size > 20 * 1024 * 1024:
-                skipped += 1
-                continue
-            with path.open("rb") as stream:
-                magic = stream.read(4)
-            data = _decrypt_tdef(path, key) if magic == b"TDEF" else _decrypt_tdf(path, key) if magic == b"TDF$" else None
-            if not data or image_format(data) != ".webp":
-                skipped += 1
-                continue
-            digest = hashlib.sha256(data).hexdigest()
-            if digest in existing:
-                reused += 1
-            else:
-                destination = output / f"telegram-{index:05}-{digest}.webp"
-                temporary = destination.with_suffix(".tmp")
-                temporary.write_bytes(data)
-                temporary.replace(destination)
-                existing.add(digest)
-                exported += 1
-        except (OSError, ValueError, IndexError, struct.error):
-            failed.append({"index": index, "name": path.name, "error": "telegram_cache_file_invalid"})
-        finally:
-            on_progress(index, exported + reused, {"total": total})
-    return {
-        "ok": bool(exported or reused), "added": exported, "reused": reused,
-        "skipped": [{"name": "Telegram 缓存中非静态贴纸", "reason": "telegram_cache_item_skipped", "count": skipped}] if skipped else [],
-        "failed": failed, "cancelled": should_stop(), "folder": str(output),
-    }
 
 
 def _safe_file(path):
@@ -331,8 +269,7 @@ def _read_packs(tdata, key, snapshots):
 
 
 def _read_cache_index(tdata, key, wanted, snapshots):
-    # Static sticker documents use the ordinary cache database, not its
-    # streamed-media database. Never use another account's cache.
+    # Sticker documents use the ordinary cache database. Never use another account's cache.
     cache = tdata / "user_data" / "cache"
     if not cache.exists():
         return cache, {}, [cache]
@@ -356,7 +293,7 @@ def _read_cache_index(tdata, key, wanted, snapshots):
     if not binlog.exists():
         return root, {}, absent + [ready, binlog]
     try:
-        data = _snapshot_read(binlog, lambda path: _decrypt_tdef(path, key), snapshots)
+        data = _snapshot_read(binlog, lambda path: _decrypt_tdef(path, key, live_index=True), snapshots)
     except PermissionError as exc:
         raise StickerApiError("telegram_cache_index_locked") from exc
     return root, index.cache_entries(data, wanted), absent + [ready]
@@ -386,13 +323,20 @@ def _read_sticker(root, entry, doc, key):
     data = _decrypt_tdef(path, key)[:entry.size]
     if len(data) != entry.size or index.xxh32(data) != entry.checksum:
         raise ValueError("cache value checksum mismatch")
-    if image_format(data) != ".webp":
-        raise ValueError("not a WebP sticker")
-    with Image.open(io.BytesIO(data)) as image:
-        if (image.format != "WEBP" or getattr(image, "is_animated", False)
-                or image.width * image.height > 16 * 1024 * 1024):
-            raise ValueError("unsupported cached sticker")
-        image.verify()
+    if doc.extension == ".tgs":
+        if not data.startswith(b"\x1f\x8b\x08"):
+            raise ValueError("invalid TGS sticker")
+    elif doc.extension == ".webm":
+        if not data.startswith(b"\x1a\x45\xdf\xa3") or b"\x42\x82\x84webm" not in data[:64]:
+            raise ValueError("invalid WebM sticker")
+    else:
+        if image_format(data) != ".webp":
+            raise ValueError("not a WebP sticker")
+        with Image.open(io.BytesIO(data)) as image:
+            if (image.format != "WEBP" or getattr(image, "is_animated", False)
+                    or image.width * image.height > 16 * 1024 * 1024):
+                raise ValueError("unsupported cached sticker")
+            image.verify()
     return data
 
 
@@ -428,12 +372,14 @@ def read_exported_packs(folder):
             if not isinstance(pack["files"], list) or not isinstance(pack["members"], list):
                 return []
             images = []
-            seen = set()
+            filenames = {}
             for item in pack["files"]:
-                if (not isinstance(item, str) or not re.fullmatch(r"[0-9]{1,20}\.webp", item)
-                        or item in seen):
+                if not isinstance(item, str):
                     return []
-                seen.add(item)
+                match = re.fullmatch(r"([0-9]{1,20})\.(webp|tgs|webm)", item)
+                if not match or match[1] in filenames:
+                    return []
+                filenames[match[1]] = item
                 file = path / item
                 if _safe_file(file):
                     images.append(file)
@@ -452,8 +398,8 @@ def read_exported_packs(folder):
                     return []
                 last = position
                 if member["status"] == "cached":
-                    filename = member["id"] + ".webp"
-                    if filename not in seen or filename in positions:
+                    filename = filenames.get(member["id"])
+                    if filename is None or filename in positions:
                         return []
                     positions[filename] = position
             if list(positions) != pack["files"]:
@@ -481,7 +427,7 @@ def _publish_ordered(output, staged, temp):
 
 
 def export_installed_packs(output, *, passcode="", should_stop, on_progress):
-    """Export the default account's installed static sets in stored order.
+    """Export the default account's installed sticker packs in stored order.
 
     No network, session import, arbitrary cache scan, or write to tdata.
     The previous complete export is preserved if cancelled.
@@ -503,7 +449,7 @@ def export_installed_packs(output, *, passcode="", should_stop, on_progress):
         raise StickerApiError("telegram_local_data_locked") from None
     try:
         packs = _read_packs(tdata, key, snapshots)
-        wanted = {index.document_key(doc) for pack in packs for doc in pack.documents if doc.static}
+        wanted = {index.document_key(doc) for pack in packs for doc in pack.documents if doc.extension}
         root, entries, absent = _read_cache_index(tdata, key, wanted, snapshots)
     except (OSError, ValueError, IndexError, struct.error):
         raise StickerApiError("telegram_pack_index_unavailable") from None
@@ -541,7 +487,7 @@ def export_installed_packs(output, *, passcode="", should_stop, on_progress):
                 if doc.id in seen:
                     invalid += 1
                     status = "invalid"
-                elif not doc.static:
+                elif not doc.extension:
                     unsupported += 1
                     status = "unsupported"
                 elif (entry := entries.get(index.document_key(doc))) is None:
@@ -557,7 +503,7 @@ def export_installed_packs(output, *, passcode="", should_stop, on_progress):
                         failed.append({"name": f"{pack.title} #{doc.position}",
                                        "error": "telegram_cache_file_invalid"})
                     else:
-                        filename = f"{doc.id}.webp"
+                        filename = f"{doc.id}{doc.extension}"
                         old = output / name / filename
                         if (_safe_file(old) and old.stat().st_size == len(data)
                                 and old.read_bytes() == data):

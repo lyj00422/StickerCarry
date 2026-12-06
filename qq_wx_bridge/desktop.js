@@ -36,7 +36,7 @@ for (const source of ['douyin', 'xiaohongshu']) {
 const sourceHelp = {
   douyin: '点击左上角“登录抖音账号”并扫码。检测到登录后网页会自动关闭，按钮变绿；点击它读取收藏。可切换账号后读取其他账号。',
   xiaohongshu: '',
-  telegram: '按贴纸包读取本机已添加静态贴纸；也可以扫描未分类缓存。',
+  telegram: '读取 Telegram「Stickers」中已添加的贴纸包，按原包分组。',
   qq: '登录 QQ 并导出当前账号的收藏表情。',
   wechat: '登录微信并导出当前账号的收藏表情。',
   local: '选择 PNG、JPEG、GIF、WebP 图片、ZIP 压缩包或图片文件夹。',
@@ -86,12 +86,9 @@ const errorMessages = {
   telegram_desktop_not_found: '未找到已登录的 Telegram Desktop。',
   telegram_local_data_locked: '无法读取 Telegram 本机资料，请检查登录状态和本地密码。',
   telegram_cache_index_locked: '无法读取 Telegram 缓存索引。请右键点击系统托盘中的 Telegram 图标，选择“退出 Telegram”，再重试按贴纸包读取。',
-  telegram_pack_index_unavailable: '无法安全读取贴纸包索引或缓存索引。请退出 Telegram 后重试，或手动使用全部缓存扫描（不分包）。',
+  telegram_pack_index_unavailable: '无法读取贴纸包索引或缓存索引。请稍等片刻后重试。',
   telegram_installed_packs_empty: '默认 Telegram 账户没有已添加的贴纸包，请先在客户端打开并加载贴纸。',
   telegram_cache_file_invalid: '缓存原图缺失以外的校验失败。',
-  telegram_cache_item_skipped: '已跳过非静态 WebP 缓存。',
-  telegram_stickers_not_cached: '未找到本机贴纸缓存。',
-  telegram_cache_too_large: 'Telegram 缓存过大，无法安全扫描。',
   telegram_source_write_failed: '无法保存 Telegram 贴纸文件。',
   task_failed: '任务意外中断，请重试；若再次发生，请把此提示发给我。',
   telegram_network_error: '连接 Telegram 失败，请检查网络。',
@@ -229,7 +226,7 @@ function sourceAccount() {
 
 function pendingImports() {
   const scoped = isAccountTransfer() || (isExternal() && folder);
-  return library.items.filter(item => !item.imported && (!scoped || item.folders.includes(folder)));
+  return library.items.filter(item => !item.imported && !item.archive_only && (!scoped || item.folders.includes(folder)));
 }
 
 function renderConnection(platform) {
@@ -537,14 +534,15 @@ async function loadLibrary() {
       }
       library = { folders, items: stickers };
     } else if (isExternal() && target !== 'telegram') {
-      const folders = next.folders.filter(item => item.external);
+      const source = routes[route].source;
+      const folders = next.folders.filter(item => item.external && (source !== 'telegram' || item.source === 'telegram'));
       const paths = new Set(folders.map(item => item.path));
       library = { folders, items: next.items.filter(item => item.folders.some(path => paths.has(path))) };
     } else {
       library = next;
     }
     previewCache.clear();
-    const available = new Set(library.items.filter(item => !item.imported).map(item => item.id));
+    const available = new Set(library.items.filter(item => !item.imported && !item.archive_only).map(item => item.id));
     for (const id of selection) {
       if (!available.has(id)) selection.delete(id);
     }
@@ -577,10 +575,10 @@ function updateControls() {
   setText('selection', selection.size ? `已选 ${selection.size} 张` : '');
   el('register').disabled = locked || !canImport || !selection.size;
   el('register-all').disabled = locked || !canImport || folder === null || !pendingImports().length;
-  el('select-folder').disabled = locked || !items.some(item => !item.imported);
+  el('select-folder').disabled = locked || !items.some(item => !item.imported && !item.archive_only);
   el('clear').disabled = !selection.size;
   el('export').disabled = locked || favoritesLoading || managing;
-  const pack = library.folders.find(item => item.path === folder && item.source === 'telegram' && (item.telegram_pack || (item.depth === 1 && item.pack_total == null)));
+  const pack = library.folders.find(item => item.path === folder && item.telegram_pack);
   el('save-telegram-pack').hidden = routes[route].source !== 'telegram' || !pack?.count;
   el('save-telegram-pack').disabled = locked;
   el('manage-favorites').disabled = busy || favoritesLoading;
@@ -655,10 +653,11 @@ function updateSelection() {
 }
 
 function createCard(item) {
-  const button = document.createElement(item.imported ? 'div' : 'button');
+  const button = document.createElement(item.imported || item.archive_only ? 'div' : 'button');
   const preview = document.createElement('span');
   const mark = document.createElement('span');
-  const label = item.imported ? `${item.name} · 已导入` : item.name;
+  const label = item.archive_only ? `${item.name} · 随贴纸包保存为 ZIP` :
+    item.imported ? `${item.name} · 已导入` : item.name;
   button.className = 'card';
   button.title = label;
   button.setAttribute('aria-label', label);
@@ -668,6 +667,11 @@ function createCard(item) {
   mark.textContent = '✓';
   mark.setAttribute('aria-hidden', 'true');
   button.append(preview, mark);
+  if (item.archive_only) {
+    button.setAttribute('role', 'img');
+    preview.textContent = item.name.endsWith('.tgs') ? 'TGS 动画' : 'WebM 视频';
+    return { id: item.id, button, preview, archiveOnly: true };
+  }
   if (item.imported) {
     button.classList.add('imported');
     button.setAttribute('role', 'img');
@@ -689,7 +693,7 @@ function renderGrid() {
   const activeFolder = library.folders.find(item => item.path === folder);
   const folderItems = folder === null ? [] :
     activeFolder ? library.items.filter(item => item.folders.includes(folder)) : library.items;
-  items = folderItems.filter(item => filter === 'all' || Boolean(item.imported) === (filter === 'imported'));
+  items = folderItems.filter(item => filter === 'all' || (!item.archive_only && Boolean(item.imported) === (filter === 'imported')));
   const folderTitle = activeFolder?.pack_total != null
     ? `${activeFolder.name}（已缓存 ${activeFolder.count}/${activeFolder.pack_total}）`
     : activeFolder?.name || (folder === null ? '选择文件夹' : '全部表情');
@@ -723,7 +727,8 @@ function setFilter(value) {
 
 async function fillPreviews(cards, index, current, platform) {
   for (; index < cards.length && current === previewGeneration; index += previewWorkers) {
-    const { id, preview } = cards[index];
+    const { id, preview, archiveOnly } = cards[index];
+    if (archiveOnly) continue;
     let src = previewCache.get(id);
     if (src === undefined) {
       try {
@@ -1552,14 +1557,12 @@ el('export-source-account').addEventListener('click', () => {
   el('source-dialog').close();
   void signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), el('export'));
 });
-function readTelegramSource(mode) {
+el('read-source-pack').addEventListener('click', () => {
   const passcode = el('telegram-source-token').value;
   el('telegram-source-token').value = '';
   el('source-dialog').close();
-  void run('external', ['telegram', mode, passcode]);
-}
-el('read-source-pack').addEventListener('click', () => readTelegramSource('desktop_packs'));
-el('read-source-cache').addEventListener('click', () => readTelegramSource('desktop'));
+  void run('external', ['telegram', 'desktop_packs', passcode]);
+});
 let telegramSelection = [];
 function openTelegramDialog(ids) {
   if (!ids.length || ids.length > 50) {
@@ -1615,7 +1618,7 @@ el('prev').addEventListener('click', () => { page--; renderGrid(); });
 el('next').addEventListener('click', () => { page++; renderGrid(); });
 el('select-folder').addEventListener('click', () => {
   for (const item of items) {
-    if (!item.imported) selection.add(item.id);
+    if (!item.imported && !item.archive_only) selection.add(item.id);
   }
   updateSelection();
 });

@@ -11,7 +11,6 @@ import threading
 import uuid
 from contextlib import contextmanager
 from hashlib import sha256
-from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from urllib.parse import urlsplit
@@ -399,7 +398,8 @@ class Desktop:
 
     def _import_external(self, source, mode, secret="", *, account=""):
         if (source not in external_source.NAMES
-                or mode not in {"files", "folder", "collection", "desktop", "desktop_packs"}):
+                or mode not in {"files", "folder", "collection", "desktop_packs"}
+                or (source == "telegram") != (mode == "desktop_packs")):
             return {"ok": False, "error": "source_invalid"}
         paths = ()
         cookie = ""
@@ -409,8 +409,8 @@ class Desktop:
             if "\r" in secret or "\n" in secret:
                 return {"ok": False, "error": "douyin_login_required"}
             cookie = secret
-        elif mode in {"desktop", "desktop_packs"}:
-            if source != "telegram" or not isinstance(secret, str) or len(secret) > 256:
+        elif mode == "desktop_packs":
+            if not isinstance(secret, str) or len(secret) > 256:
                 return {"ok": False, "error": "telegram_local_data_locked"}
         else:
             import webview
@@ -434,9 +434,7 @@ class Desktop:
             output = self._export_root / _EXTERNAL_DIR / source
             if account and source == "douyin" and mode == "collection":
                 output /= f"账号-{account}"
-            if mode == "desktop":
-                output /= "Telegram 缓存"
-            elif mode == "desktop_packs":
+            if mode == "desktop_packs":
                 output = telegram_source.ordered_destination(output)
             if output.resolve() != output:
                 raise StickerApiError("source_write_failed")
@@ -446,22 +444,6 @@ class Desktop:
                         output, passcode=secret, should_stop=self._stop.is_set,
                         on_progress=self._progress,
                     )
-            if mode == "desktop":
-                result = telegram_source.export_cache(
-                    output,
-                    passcode=secret,
-                    should_stop=self._stop.is_set,
-                    on_progress=self._progress,
-                )
-                skipped = [
-                    {"name": f"{item['name']}（{item['count']} 项）", "error": item["reason"]}
-                    for item in result["skipped"]
-                ]
-                return {
-                    **result,
-                    "failed": result["failed"] + skipped,
-                    "folder": str(output),
-                }
             result = external_source.collect(
                 source, output, paths=paths, cookie=cookie,
                 should_stop=self._stop.is_set, on_progress=self._progress,
@@ -479,13 +461,11 @@ class Desktop:
         telegram_root = root / _EXTERNAL_DIR / "telegram"
         if source.resolve() != source or not source.is_dir():
             return {"ok": False, "error": "telegram_pack_not_found"}
-        ordered = None
-        if source.parent == telegram_source.ordered_destination(telegram_root):
-            ordered = next((pack for pack in telegram_source.read_exported_packs(telegram_root)
-                            if pack["path"] == source), None)
-            if ordered is None:
-                return {"ok": False, "error": "telegram_pack_not_found"}
-        elif source.parent != telegram_root or source == telegram_source.ordered_destination(telegram_root):
+        if source.parent != telegram_source.ordered_destination(telegram_root):
+            return {"ok": False, "error": "telegram_pack_not_found"}
+        ordered = next((pack for pack in telegram_source.read_exported_packs(telegram_root)
+                        if pack["path"] == source), None)
+        if ordered is None:
             return {"ok": False, "error": "telegram_pack_not_found"}
 
         import webview
@@ -501,26 +481,21 @@ class Desktop:
             return {"ok": False, "error": "telegram_zip_path_invalid"}
 
         def run():
-            if ordered is not None:
-                images = [(path, f"{ordered['positions'][path.name]:05}-{path.name}")
-                          for path in ordered["images"]]
-            else:
-                images = [(path, path.name) for path in sorted(source.iterdir())
-                          if path.suffix in {".webp", ".png"} and path.is_file()
-                          and not path.is_symlink()]
-            if not images:
+            members = [(path, f"{ordered['positions'][path.name]:05}-{path.name}")
+                       for path in ordered["images"]]
+            if not members:
                 raise StickerApiError("telegram_pack_no_files")
             with TemporaryDirectory(prefix="stickers-", dir=output.parent) as directory:
                 temporary = Path(directory) / "pack.zip"
                 with ZipFile(temporary, "w") as archive:
-                    for image, name in images:
+                    for member, name in members:
                         if self._stop.is_set():
                             return {"ok": False, "status": "cancelled"}
-                        if image.resolve() != image or not image.is_file():
+                        if member.resolve() != member or not member.is_file():
                             raise StickerApiError("batch_file_changed")
-                        archive.write(image, name)
+                        archive.write(member, name)
                 temporary.replace(output)
-            return {"ok": True, "done": len(images), "path": str(output)}
+            return {"ok": True, "done": len(members), "path": str(output)}
 
         return self._start("save_telegram_pack", 0, run)
 
@@ -692,7 +667,7 @@ class Desktop:
                         if source == "telegram":
                             ordered = telegram_source.ordered_destination(folder)
                             packs = telegram_source.read_exported_packs(folder)
-                            telegram_ordered[folder] = (ordered, packs)
+                            telegram_ordered[folder] = packs
                             if packs:
                                 sections[ordered] = {
                                     "path": str(ordered), "name": ordered.name, "count": 0,
@@ -705,12 +680,6 @@ class Desktop:
                                         "path": str(path), "name": pack["title"], "count": 0,
                                         "external": True, "source": source, "depth": 2,
                                         "telegram_pack": True, "pack_total": pack["total"],
-                                    }
-                            for pack in sorted(folder.iterdir()):
-                                if pack != ordered and pack.is_dir() and pack.resolve() == pack:
-                                    sections[pack] = {
-                                        "path": str(pack), "name": pack.name, "count": 0,
-                                        "external": True, "source": source, "depth": 1,
                                     }
                         elif source == "douyin":
                             for account_folder in sorted(folder.iterdir()):
@@ -730,24 +699,7 @@ class Desktop:
             files = {}
             for folder, ancestors in scan_folders:
                 if folder in telegram_ordered:
-                    ordered, packs = telegram_ordered[folder]
-                    paths = (
-                        path for pack in packs for path in pack["images"]
-                    )
-                    # The manifest is authoritative. Do not recursively scan
-                    # the ordered export and accidentally display stale files.
-                    def unordered_images():
-                        for child in sorted(folder.iterdir(), key=lambda path: path.name.casefold()):
-                            if child == ordered or child.resolve() != child:
-                                continue
-                            if child.is_dir():
-                                yield from media.scan_images(child, include_wxgf=target == "qq")
-                            elif (child.is_file() and child.suffix != ".tmp"
-                                  and (qq_source.detect_extension(child)
-                                       or (target == "qq" and child.suffix == ".wxgf"))):
-                                yield child
-                    other = unordered_images()
-                    paths = chain(paths, other)
+                    paths = (path for pack in telegram_ordered[folder] for path in pack["images"])
                 else:
                     paths = media.scan_images(folder, include_wxgf=target == "qq")
                 for path in paths:
@@ -755,6 +707,8 @@ class Desktop:
                         continue
                     item_id = path.as_uri()
                     entry = files.setdefault(item_id, {"path": path, "folders": []})
+                    if folder in telegram_ordered and path.suffix in {".tgs", ".webm"}:
+                        entry["archive_only"] = True
                     for ancestor in ancestors:
                         entry["folders"].append(str(ancestor))
                         sections[ancestor]["count"] += 1
@@ -776,6 +730,7 @@ class Desktop:
                         "name": item["path"].name,
                         "folders": item["folders"],
                         "imported": key in imported,
+                        **({"archive_only": True} if item.get("archive_only") else {}),
                     }
                     for key, item in files.items()
                 ],
@@ -1020,9 +975,12 @@ class Desktop:
                     key: item for key, item in files.items()
                     if source in item["folders"]
                 }
-            keys = list(files) if ids is None else list(dict.fromkeys(ids))
+            keys = ([key for key, item in files.items() if not item.get("archive_only")]
+                    if ids is None else list(dict.fromkeys(ids)))
             if not keys or any(key not in files for key in keys):
                 return {"ok": False, "error": "请重新选择表情"}
+            if any(files[key].get("archive_only") for key in keys):
+                return {"ok": False, "error": "telegram_sticker_unsupported"}
             paths = [files[key]["path"] for key in keys]
 
         def progress(index, done, item):

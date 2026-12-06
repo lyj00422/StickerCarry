@@ -567,18 +567,23 @@ class DesktopUiTests(unittest.TestCase):
             api.library = async () => ({
                 folders: mock.packLoaded ? [
                     {path: group, name: 'Telegram 已添加贴纸包', external: true,
-                     source: 'telegram', depth: 1, count: 1, pack_total: 2},
+                     source: 'telegram', depth: 1, count: 2, pack_total: 3},
                     {path: pack, name: 'sample_pack', external: true,
-                     source: 'telegram', depth: 2, count: 1, pack_total: 2, telegram_pack: true}
+                     source: 'telegram', depth: 2, count: 2, pack_total: 3, telegram_pack: true},
+                    {path: 'local', name: 'Unrelated folder', source: 'local', external: true}
                 ] : [],
-                items: mock.packLoaded ? [{id: 'sticker', name: 'sample.webp', folders: [group, pack]}] : [],
+                items: mock.packLoaded ? [
+                    {id: 'sticker', name: 'sample.webp', folders: [group, pack]},
+                    {id: 'animation', name: 'sample.tgs', folders: [group, pack], archive_only: true},
+                    {id: 'unrelated', name: 'unrelated.webp', folders: ['local']}
+                ] : [],
             });
             api.import_external = async (...args) => {
                 mock.calls.push(args);
                 mock.packLoaded = true;
                 mock.task = { running: false, result: {
-                    ok: true, added: 1, reused: 0, failed: [], folder: group,
-                    pack_count: 1, total: 2, missing: 1, unsupported: 0, invalid: 0
+                    ok: true, added: 2, reused: 0, failed: [], folder: group,
+                    pack_count: 1, total: 3, missing: 1, unsupported: 0, invalid: 0
                 } };
                 return { ok: true };
             };
@@ -598,20 +603,23 @@ class DesktopUiTests(unittest.TestCase):
         self.enter("#telegram-to-wechat")
         expect(page.locator("#source-dialog-title")).to_have_text("读取 Telegram 贴纸")
         expect(page.locator("#read-source-pack")).to_be_enabled()
+        expect(page.locator("#read-source-cache")).to_have_count(0)
         page.locator("#telegram-source-token").fill("fixture-passcode")
         page.locator("#read-source-pack").click()
         expect(page.locator("#telegram-source-token")).to_have_value("")
-        expect(page.locator("#folder-title")).to_have_text("Telegram 已添加贴纸包（已缓存 1/2）")
+        expect(page.locator("#folder-title")).to_have_text("Telegram 已添加贴纸包（已缓存 2/3）")
         expect(page.locator("#save-telegram-pack")).to_be_hidden()
-        page.get_by_role("button", name="sample_pack（1/2）", exact=True).click()
-        expect(page.locator("#folder-title")).to_have_text("sample_pack（已缓存 1/2）")
+        expect(page.get_by_role("button", name="Unrelated folder")).to_have_count(0)
+        page.get_by_role("button", name="sample_pack（2/3）", exact=True).click()
+        expect(page.locator("#folder-title")).to_have_text("sample_pack（已缓存 2/3）")
+        expect(page.get_by_role("img", name="sample.tgs · 随贴纸包保存为 ZIP")).to_be_visible()
         page.locator("#save-telegram-pack").click()
         expect(page.locator("#message")).to_contain_text("已保存 1 张")
         page.locator("#home").click()
         self.enter("#qq-to-telegram")
         expect(page.locator("#export")).to_have_text("导出 QQ 收藏")
         expect(page.locator("#import-filter")).to_be_hidden()
-        page.get_by_role("button", name="sample_pack（1/2）", exact=True).click()
+        page.get_by_role("button", name="sample_pack（2/3）", exact=True).click()
         page.get_by_role("button", name="sample.webp").click()
         page.locator("#register").click()
         expect(page.locator("#telegram-dialog")).to_be_visible()
