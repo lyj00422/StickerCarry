@@ -1,15 +1,25 @@
-"""Read installed Telegram Desktop sticker packs using its local session."""
+"""Read Telegram Desktop sticker packs from local data without networking."""
 
 import hashlib
+import io
+import json
 import os
+import re
 import struct
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image
+
+from . import telegram_index as index
 
 from .qq_source import image_format
 from .sticker_api import StickerApiError
 
 _CACHE_DIRS = (Path("user_data/cache"), Path("user_data/media_cache"))
 _MAX_CACHE_FILES = 100_000
+ORDERED_FOLDER = "Telegram 已添加贴纸包"
+_PACK_MANIFEST = "packs.json"
 
 
 def _running_telegram_dirs():
@@ -108,8 +118,8 @@ def _tdf_payload(path):
         if stream.read(4) != b"TDF$":
             raise ValueError("invalid Telegram cache file")
         version = stream.read(4)
-        data = stream.read()
-    if len(data) < 16:
+        data = stream.read(index.MAX_INDEX_BYTES + 1)
+    if len(version) != 4 or len(data) > index.MAX_INDEX_BYTES or len(data) < 16:
         raise ValueError("truncated Telegram cache file")
     payload, checksum = data[:-16], data[-16:]
     md5 = hashlib.md5(payload + len(payload).to_bytes(4, "little") + version + b"TDF$").digest()
@@ -130,6 +140,8 @@ def _aes_key_iv(key, msg_key):
 def _decrypt_local(encrypted, pass_key):
     import tgcrypto
 
+    if len(encrypted) < 32 or len(encrypted) % 16 or len(pass_key) != 256:
+        raise ValueError("invalid Telegram encrypted data")
     msg_key = encrypted[:16]
     decrypted = bytearray(tgcrypto.ige256_decrypt(encrypted[16:], *_aes_key_iv(pass_key, msg_key)))
     if hashlib.sha1(decrypted).digest()[:16] != msg_key:
@@ -179,8 +191,8 @@ def _decrypt_tdef(path, key):
             raise ValueError("invalid Telegram cache file")
         salt = stream.read(64)
         encrypted_header = stream.read(48)
-        body = stream.read()
-    if len(salt) != 64 or len(encrypted_header) != 48:
+        body = stream.read(index.MAX_INDEX_BYTES + 1)
+    if len(body) > index.MAX_INDEX_BYTES or len(salt) != 64 or len(encrypted_header) != 48:
         raise ValueError("truncated Telegram cache file")
     real_key = hashlib.sha256(key[:len(key) // 2] + salt[:32]).digest()
     iv = hashlib.sha256(key[len(key) // 2:] + salt[32:]).digest()[:16]
@@ -191,7 +203,7 @@ def _decrypt_tdef(path, key):
         return cipher.decryptor().update(data)
 
     header = decrypt(encrypted_header)
-    if hashlib.sha256(key + salt + header[:16]).digest() != header[16:]:
+    if header[0] != 0 or hashlib.sha256(key + salt + header[:16]).digest() != header[16:]:
         raise ValueError("Telegram local password is incorrect or cache is invalid")
     return decrypt(body, len(encrypted_header) // 16)
 
@@ -265,3 +277,309 @@ def export_cache(output, *, passcode="", should_stop, on_progress):
         "skipped": [{"name": "Telegram 缓存中非静态贴纸", "reason": "telegram_cache_item_skipped", "count": skipped}] if skipped else [],
         "failed": failed, "cancelled": should_stop(), "folder": str(output),
     }
+
+
+def _safe_file(path):
+    return path.is_file() and not path.is_symlink() and path.resolve() == path
+
+
+def _snapshot_read(path, read, snapshots):
+    """Read a bounded file without modifying it; detect concurrent changes."""
+    if not _safe_file(path):
+        raise FileNotFoundError(path.name)
+    before = path.stat()
+    if before.st_size > index.MAX_INDEX_BYTES + 116:
+        raise index.IndexFormatError("oversized index")
+    value = read(path)
+    after = path.stat()
+    signature = lambda stat: (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    if signature(before) != signature(after):
+        raise index.IndexFormatError("index changed during read")
+    snapshots[path] = signature(after)
+    return value
+
+
+def _tdf_file(parent, name):
+    # Telegram prefers its safe-write file; legacy 0/1 alternates are
+    # considered only when that file doesn't exist.
+    safe = parent / (name + "s")
+    if safe.exists():
+        return safe
+    candidates = [parent / (name + suffix) for suffix in ("0", "1")]
+    candidates = [path for path in candidates if _safe_file(path)]
+    if not candidates:
+        raise FileNotFoundError(name)
+    return max(candidates, key=lambda path: path.stat().st_mtime_ns)
+
+
+def _read_packs(tdata, key, snapshots):
+    """Only access the default account's map and installed-set index."""
+    account = tdata / index.account_folder()
+    map_file = _tdf_file(account, "map")
+    payload = _snapshot_read(map_file, _tdf_payload, snapshots)
+    reader = index.Reader(payload)
+    reader.blob()  # legacy salt
+    reader.blob()  # legacy encrypted key
+    encrypted_map = bytes(reader.blob())
+    reader.end()
+    installed = index.installed_stickers_key(_decrypt_local(encrypted_map, key))
+    if not installed:
+        return []
+    file = _tdf_file(account, index.file_part(installed))
+    data = _snapshot_read(file, lambda path: _decrypt_tdf(path, key), snapshots)
+    return index.installed_packs(data)
+
+
+def _read_cache_index(tdata, key, wanted, snapshots):
+    # Static sticker documents use the ordinary cache database, not its
+    # streamed-media database. Never use another account's cache.
+    cache = tdata / "user_data" / "cache"
+    if not cache.exists():
+        return cache, {}, [cache]
+    version = cache / "version"
+    has_version = version.exists()
+    if has_version:
+        contents = _snapshot_read(version, Path.read_bytes, snapshots)
+        if len(contents) != 4:
+            raise index.IndexFormatError("invalid cache generation")
+        generation = struct.unpack("<i", contents)[0]
+        if generation < 0:
+            raise index.IndexFormatError("invalid cache generation")
+    else:
+        generation = 0
+    absent = [] if has_version else [version]
+    root = cache / str(generation)
+    ready = root / "binlog-ready"
+    if ready.exists():
+        raise index.IndexFormatError("cache compaction in progress")
+    binlog = root / "binlog"
+    if not binlog.exists():
+        return root, {}, absent + [ready, binlog]
+    data = _snapshot_read(binlog, lambda path: _decrypt_tdef(path, key), snapshots)
+    return root, index.cache_entries(data, wanted), absent + [ready]
+
+
+def _validate_snapshot(snapshots, absent):
+    if any(path.exists() for path in absent):
+        raise index.IndexFormatError("cache changed during read")
+    for path, before in snapshots.items():
+        if not _safe_file(path):
+            raise index.IndexFormatError("index changed during export")
+        stat = path.stat()
+        if (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns) != before:
+            raise index.IndexFormatError("index changed during export")
+
+
+def _read_sticker(root, entry, doc, key):
+    path = root.joinpath(*entry.parts)
+    if not _safe_file(path):
+        raise FileNotFoundError("cache value")
+    if doc.size and doc.size != entry.size:
+        raise ValueError("cached document size mismatch")
+    # TDEF stores a block-padded value. Use the index's exact logical
+    # size, not the decrypted block length or a guessed RIFF length.
+    if path.stat().st_size != 116 + ((entry.size + 15) // 16) * 16:
+        raise ValueError("invalid cache value length")
+    data = _decrypt_tdef(path, key)[:entry.size]
+    if len(data) != entry.size or index.xxh32(data) != entry.checksum:
+        raise ValueError("cache value checksum mismatch")
+    if image_format(data) != ".webp":
+        raise ValueError("not a WebP sticker")
+    with Image.open(io.BytesIO(data)) as image:
+        if (image.format != "WEBP" or getattr(image, "is_animated", False)
+                or image.width * image.height > 16 * 1024 * 1024):
+            raise ValueError("unsupported cached sticker")
+        image.verify()
+    return data
+
+
+def ordered_destination(folder):
+    return Path(folder) / ORDERED_FOLDER
+
+
+def read_exported_packs(folder):
+    """Read our own generated manifest, validating every relative path."""
+    root = ordered_destination(folder)
+    manifest = root / _PACK_MANIFEST
+    if not _safe_file(manifest):
+        return []
+    try:
+        if manifest.stat().st_size > index.MAX_INDEX_BYTES:
+            return []
+        raw = json.loads(manifest.read_text(encoding="utf-8"))
+        if (raw["version"] != 1 or not isinstance(raw["packs"], list)
+                or len(raw["packs"]) > index.MAX_PACKS):
+            return []
+        result = []
+        ids = set()
+        document_count = 0
+        for pack in raw["packs"]:
+            name = pack["folder"]
+            if (not isinstance(name, str) or not re.fullmatch(r"pack-[0-9]{1,20}", name)
+                    or name in ids or not isinstance(pack["title"], str)):
+                return []
+            ids.add(name)
+            path = root / name
+            if not path.is_dir() or path.resolve() != path:
+                return []
+            if not isinstance(pack["files"], list) or not isinstance(pack["members"], list):
+                return []
+            images = []
+            seen = set()
+            for item in pack["files"]:
+                if (not isinstance(item, str) or not re.fullmatch(r"[0-9]{1,20}\.webp", item)
+                        or item in seen):
+                    return []
+                seen.add(item)
+                file = path / item
+                if _safe_file(file):
+                    images.append(file)
+            total = pack["total"]
+            if (type(total) is not int or not len(images) <= total <= index.MAX_DOCUMENTS
+                    or len(pack["members"]) > total):
+                return []
+            document_count += total
+            if document_count > index.MAX_DOCUMENTS:
+                return []
+            positions = {}
+            last = 0
+            for member in pack["members"]:
+                position = member["position"]
+                if type(position) is not int or not last < position <= total:
+                    return []
+                last = position
+                if member["status"] == "cached":
+                    filename = member["id"] + ".webp"
+                    if filename not in seen or filename in positions:
+                        return []
+                    positions[filename] = position
+            if list(positions) != pack["files"]:
+                return []
+            result.append({"path": path, "title": pack["title"], "total": total,
+                           "images": images, "positions": positions})
+        return result
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def _publish_ordered(output, staged, temp):
+    # Keep the previous complete export if publishing fails.
+    backup = temp / "previous"
+    if output.exists():
+        if not output.is_dir() or output.resolve() != output:
+            raise OSError("unsafe Telegram export directory")
+        output.replace(backup)
+    try:
+        staged.replace(output)
+    except OSError:
+        if backup.exists():
+            backup.replace(output)
+        raise
+
+
+def export_installed_packs(output, *, passcode="", should_stop, on_progress):
+    """Export the default account's installed static sets in stored order.
+
+    No network, session import, arbitrary cache scan, or write to tdata.
+    The previous complete export is preserved if cancelled.
+    """
+    tdata = find_tdata_path()
+    if tdata is None:
+        raise StickerApiError("telegram_desktop_not_found")
+    tdata = tdata.resolve()
+    key_path = next((tdata / name for name in ("key_datas", "key_data")
+                     if _safe_file(tdata / name)), None)
+    snapshots = {}
+    try:
+        if key_path is None:
+            raise ValueError("missing key")
+        key = _snapshot_read(key_path, lambda path: _local_key(path, passcode), snapshots)
+        if len(key) != 256:
+            raise ValueError("invalid local key")
+    except (OSError, ValueError, IndexError, struct.error):
+        raise StickerApiError("telegram_local_data_locked") from None
+    try:
+        packs = _read_packs(tdata, key, snapshots)
+        wanted = {index.document_key(doc) for pack in packs for doc in pack.documents if doc.static}
+        root, entries, absent = _read_cache_index(tdata, key, wanted, snapshots)
+    except (OSError, ValueError, IndexError, struct.error):
+        raise StickerApiError("telegram_pack_index_unavailable") from None
+    if not packs:
+        raise StickerApiError("telegram_installed_packs_empty")
+
+    output = Path(output)
+    if output.resolve() != output:
+        raise StickerApiError("telegram_source_write_failed")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    total = sum(pack.total for pack in packs)
+    added = reused = missing = unsupported = invalid = processed = 0
+    manifest = []
+    failed = []
+    with TemporaryDirectory(prefix="telegram-ordered-", dir=output.parent.parent) as directory:
+        temp = Path(directory)
+        staged = temp / "ordered"
+        staged.mkdir()
+        for pack in packs:
+            if should_stop():
+                return {"ok": False, "cancelled": True, "added": 0, "reused": 0, "failed": []}
+            name = f"pack-{pack.id}"
+            folder = staged / name
+            folder.mkdir()
+            files = []
+            positions = []
+            missing += pack.total - len(pack.documents)
+            processed += pack.total - len(pack.documents)
+            on_progress(processed, added + reused, {"total": total})
+            seen = set()
+            for doc in pack.documents:
+                if should_stop():
+                    return {"ok": False, "cancelled": True, "added": 0, "reused": 0, "failed": []}
+                status = "missing"
+                if doc.id in seen:
+                    invalid += 1
+                    status = "invalid"
+                elif not doc.static:
+                    unsupported += 1
+                    status = "unsupported"
+                elif (entry := entries.get(index.document_key(doc))) is None:
+                    missing += 1
+                else:
+                    try:
+                        data = _read_sticker(root, entry, doc, key)
+                    except FileNotFoundError:
+                        missing += 1
+                    except (OSError, ValueError, Image.DecompressionBombError):
+                        invalid += 1
+                        status = "invalid"
+                        failed.append({"name": f"{pack.title} #{doc.position}",
+                                       "error": "telegram_cache_file_invalid"})
+                    else:
+                        filename = f"{doc.id}.webp"
+                        old = output / name / filename
+                        if (_safe_file(old) and old.stat().st_size == len(data)
+                                and old.read_bytes() == data):
+                            reused += 1
+                        else:
+                            added += 1
+                        (folder / filename).write_bytes(data)
+                        files.append(filename)
+                        status = "cached"
+                seen.add(doc.id)
+                positions.append({"id": str(doc.id), "position": doc.position, "status": status})
+                processed += 1
+                on_progress(processed, added + reused, {"total": total})
+            manifest.append({"folder": name, "title": pack.title or name, "total": pack.total,
+                             "files": files, "members": positions})
+        if should_stop():
+            return {"ok": False, "cancelled": True, "added": 0, "reused": 0, "failed": []}
+        try:
+            _validate_snapshot(snapshots, absent)
+        except (OSError, ValueError):
+            raise StickerApiError("telegram_pack_index_unavailable") from None
+        (staged / _PACK_MANIFEST).write_text(
+            json.dumps({"version": 1, "packs": manifest}, ensure_ascii=False), encoding="utf-8")
+        _publish_ordered(output, staged, temp)
+    return {"ok": bool(added or reused), "added": added, "reused": reused,
+            "failed": failed, "cancelled": False, "folder": str(output),
+            "pack_count": len(packs), "total": total, "missing": missing,
+            "unsupported": unsupported, "invalid": invalid}

@@ -36,7 +36,7 @@ for (const source of ['douyin', 'xiaohongshu']) {
 const sourceHelp = {
   douyin: '点击左上角“登录抖音账号”并扫码。检测到登录后网页会自动关闭，按钮变绿；点击它读取收藏。可切换账号后读取其他账号。',
   xiaohongshu: '',
-  telegram: '',
+  telegram: '按贴纸包读取本机已添加静态贴纸；也可以扫描未分类缓存。',
   qq: '登录 QQ 并导出当前账号的收藏表情。',
   wechat: '登录微信并导出当前账号的收藏表情。',
   local: '选择 PNG、JPEG、GIF、WebP 图片、ZIP 压缩包或图片文件夹。',
@@ -85,6 +85,12 @@ const loginMessages = {
 const errorMessages = {
   telegram_desktop_not_found: '未找到已登录的 Telegram Desktop。',
   telegram_local_data_locked: '无法读取 Telegram 本机资料，请检查登录状态和本地密码。',
+  telegram_pack_index_unavailable: '无法安全读取贴纸包索引或缓存索引。请退出 Telegram 后重试，或手动使用全部缓存扫描（不分包）。',
+  telegram_installed_packs_empty: '默认 Telegram 账户没有已添加的贴纸包，请先在客户端打开并加载贴纸。',
+  telegram_cache_file_invalid: '缓存原图缺失以外的校验失败。',
+  telegram_cache_item_skipped: '已跳过非静态 WebP 缓存。',
+  telegram_stickers_not_cached: '未找到本机贴纸缓存。',
+  telegram_cache_too_large: 'Telegram 缓存过大，无法安全扫描。',
   telegram_source_write_failed: '无法保存 Telegram 贴纸文件。',
   task_failed: '任务意外中断，请重试；若再次发生，请把此提示发给我。',
   telegram_network_error: '连接 Telegram 失败，请检查网络。',
@@ -573,7 +579,7 @@ function updateControls() {
   el('select-folder').disabled = locked || !items.some(item => !item.imported);
   el('clear').disabled = !selection.size;
   el('export').disabled = locked || favoritesLoading || managing;
-  const pack = library.folders.find(item => item.path === folder && item.source === 'telegram' && item.depth === 1);
+  const pack = library.folders.find(item => item.path === folder && item.source === 'telegram' && (item.telegram_pack || (item.depth === 1 && item.pack_total == null)));
   el('save-telegram-pack').hidden = routes[route].source !== 'telegram' || !pack?.count;
   el('save-telegram-pack').disabled = locked;
   el('manage-favorites').disabled = busy || favoritesLoading;
@@ -621,7 +627,7 @@ function renderFolders() {
     icon.className = 'folder-icon';
     icon.setAttribute('aria-hidden', 'true');
     name.className = 'ellipsis';
-    name.textContent = item.name;
+    name.textContent = item.pack_total == null ? item.name : `${item.name}（${item.count}/${item.pack_total}）`;
     button.append(icon, name);
     folderButtons.set(item.path, button);
     button.addEventListener('click', () => {
@@ -683,7 +689,9 @@ function renderGrid() {
   const folderItems = folder === null ? [] :
     activeFolder ? library.items.filter(item => item.folders.includes(folder)) : library.items;
   items = folderItems.filter(item => filter === 'all' || Boolean(item.imported) === (filter === 'imported'));
-  const folderTitle = activeFolder?.name || (folder === null ? '选择文件夹' : '全部表情');
+  const folderTitle = activeFolder?.pack_total != null
+    ? `${activeFolder.name}（已缓存 ${activeFolder.count}/${activeFolder.pack_total}）`
+    : activeFolder?.name || (folder === null ? '选择文件夹' : '全部表情');
   setText('folder-title', folderTitle);
   el('folder-title').title = folderTitle;
   const pages = Math.max(1, Math.ceil(items.length / pageSize));
@@ -892,9 +900,11 @@ async function finishTask(kind, task) {
       setFilter('all');
       await loadLibrary();
     }
-    const summary = result.ok
-      ? `已添加 ${result.added ?? 0} 张，复用 ${result.reused ?? 0} 张，失败 ${failures.length} 项`
-      : '这次未添加图片';
+    const summary = result.pack_count != null
+      ? `已读取 ${result.pack_count} 个贴纸包 · 已缓存 ${result.added + result.reused}/${result.total} 张 · 缺失 ${result.missing} · 不支持 ${result.unsupported} · 校验失败 ${result.invalid}`
+      : result.ok
+        ? `已添加 ${result.added ?? 0} 张，复用 ${result.reused ?? 0} 张，失败 ${failures.length} 项`
+        : '这次未添加图片';
     message((result.cancelled ? '已停止 · ' : '') + summary, loadFailed || failures.length > 0);
     showErrors(failures);
     return;
@@ -1541,12 +1551,14 @@ el('export-source-account').addEventListener('click', () => {
   el('source-dialog').close();
   void signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), el('export'));
 });
-el('read-source-pack').addEventListener('click', () => {
+function readTelegramSource(mode) {
   const passcode = el('telegram-source-token').value;
   el('telegram-source-token').value = '';
   el('source-dialog').close();
-  void run('external', ['telegram', 'desktop', passcode]);
-});
+  void run('external', ['telegram', mode, passcode]);
+}
+el('read-source-pack').addEventListener('click', () => readTelegramSource('desktop_packs'));
+el('read-source-cache').addEventListener('click', () => readTelegramSource('desktop'));
 let telegramSelection = [];
 function openTelegramDialog(ids) {
   if (!ids.length || ids.length > 50) {
@@ -1570,7 +1582,9 @@ el('telegram-pack-url').addEventListener('focus', event => event.currentTarget.s
 el('register').addEventListener('click', () => {
   if (!selection.size) return;
   if (target === 'telegram') openTelegramDialog([...selection]);
-  else void run('register', [...selection]);
+  else if (routes[route].source === 'telegram') {
+    void run('register', library.items.filter(item => selection.has(item.id)).map(item => item.id));
+  } else void run('register', [...selection]);
 });
 el('register-all').addEventListener('click', () => {
   const pending = pendingImports().map(item => item.id);

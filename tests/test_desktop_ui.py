@@ -562,16 +562,24 @@ class DesktopUiTests(unittest.TestCase):
         page = self.page
         page.evaluate("""() => {
             const api = pywebview.api;
-            const pack = 'telegram/sample_pack';
+            const group = 'telegram/ordered';
+            const pack = group + '/sample_pack';
             api.library = async () => ({
-                folders: mock.packLoaded ? [{path: pack, name: 'sample_pack', external: true,
-                    source: 'telegram', depth: 1, count: 1}] : [],
-                items: mock.packLoaded ? [{id: 'sticker', name: 'sample.webp', folders: [pack]}] : [],
+                folders: mock.packLoaded ? [
+                    {path: group, name: 'Telegram 已添加贴纸包', external: true,
+                     source: 'telegram', depth: 1, count: 1, pack_total: 2},
+                    {path: pack, name: 'sample_pack', external: true,
+                     source: 'telegram', depth: 2, count: 1, pack_total: 2, telegram_pack: true}
+                ] : [],
+                items: mock.packLoaded ? [{id: 'sticker', name: 'sample.webp', folders: [group, pack]}] : [],
             });
             api.import_external = async (...args) => {
                 mock.calls.push(args);
                 mock.packLoaded = true;
-                mock.task = { running: false, result: { ok: true, added: 1, reused: 0, failed: [], folder: pack } };
+                mock.task = { running: false, result: {
+                    ok: true, added: 1, reused: 0, failed: [], folder: group,
+                    pack_count: 1, total: 2, missing: 1, unsupported: 0, invalid: 0
+                } };
                 return { ok: true };
             };
             api.save_telegram_pack = async folder => {
@@ -588,20 +596,22 @@ class DesktopUiTests(unittest.TestCase):
             };
         }""")
         self.enter("#telegram-to-wechat")
-        expect(page.locator("#source-dialog-title")).to_have_text("读取 Telegram 表情包")
-        expect(page.locator("#read-source-pack")).to_be_disabled()
-        page.locator("#telegram-source-link").fill("https://t.me/addstickers/sample_pack")
-        page.locator("#telegram-source-token").fill("fixture-token")
+        expect(page.locator("#source-dialog-title")).to_have_text("读取 Telegram 贴纸")
+        expect(page.locator("#read-source-pack")).to_be_enabled()
+        page.locator("#telegram-source-token").fill("fixture-passcode")
         page.locator("#read-source-pack").click()
         expect(page.locator("#telegram-source-token")).to_have_value("")
-        expect(page.locator("#folder-title")).to_have_text("sample_pack")
+        expect(page.locator("#folder-title")).to_have_text("Telegram 已添加贴纸包（已缓存 1/2）")
+        expect(page.locator("#save-telegram-pack")).to_be_hidden()
+        page.get_by_role("button", name="sample_pack（1/2）", exact=True).click()
+        expect(page.locator("#folder-title")).to_have_text("sample_pack（已缓存 1/2）")
         page.locator("#save-telegram-pack").click()
         expect(page.locator("#message")).to_contain_text("已保存 1 张")
         page.locator("#home").click()
         self.enter("#qq-to-telegram")
         expect(page.locator("#export")).to_have_text("导出 QQ 收藏")
         expect(page.locator("#import-filter")).to_be_hidden()
-        page.get_by_role("button", name="sample_pack", exact=True).click()
+        page.get_by_role("button", name="sample_pack（1/2）", exact=True).click()
         page.get_by_role("button", name="sample.webp").click()
         page.locator("#register").click()
         expect(page.locator("#telegram-dialog")).to_be_visible()
@@ -613,8 +623,8 @@ class DesktopUiTests(unittest.TestCase):
         expect(page.locator("#telegram-pack-url")).to_be_visible()
         expect(page.locator("#telegram-pack-url")).to_have_value("https://t.me/addstickers/bridge_by_fixture_bot")
         self.assertEqual(page.evaluate("mock.calls"), [
-            ["telegram", "pack", "fixture-token", "https://t.me/addstickers/sample_pack"],
-            ["save", "telegram/sample_pack"],
+            ["telegram", "desktop_packs", "fixture-passcode"],
+            ["save", "telegram/ordered/sample_pack"],
             [["sticker"], "fixture-token", "123456", "试用"],
         ])
         self.assertEqual(self.errors, [])

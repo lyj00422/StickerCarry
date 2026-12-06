@@ -11,6 +11,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from hashlib import sha256
+from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from urllib.parse import urlsplit
@@ -397,7 +398,8 @@ class Desktop:
         return self._import_external(source, mode, secret)
 
     def _import_external(self, source, mode, secret="", *, account=""):
-        if source not in external_source.NAMES or mode not in {"files", "folder", "collection", "desktop"}:
+        if (source not in external_source.NAMES
+                or mode not in {"files", "folder", "collection", "desktop", "desktop_packs"}):
             return {"ok": False, "error": "source_invalid"}
         paths = ()
         cookie = ""
@@ -407,7 +409,7 @@ class Desktop:
             if "\r" in secret or "\n" in secret:
                 return {"ok": False, "error": "douyin_login_required"}
             cookie = secret
-        elif mode == "desktop":
+        elif mode in {"desktop", "desktop_packs"}:
             if source != "telegram" or not isinstance(secret, str) or len(secret) > 256:
                 return {"ok": False, "error": "telegram_local_data_locked"}
         else:
@@ -434,8 +436,16 @@ class Desktop:
                 output /= f"账号-{account}"
             if mode == "desktop":
                 output /= "Telegram 缓存"
+            elif mode == "desktop_packs":
+                output = telegram_source.ordered_destination(output)
             if output.resolve() != output:
                 raise StickerApiError("source_write_failed")
+            if mode == "desktop_packs":
+                with self._scan_lock:
+                    return telegram_source.export_installed_packs(
+                        output, passcode=secret, should_stop=self._stop.is_set,
+                        on_progress=self._progress,
+                    )
             if mode == "desktop":
                 result = telegram_source.export_cache(
                     output,
@@ -466,8 +476,16 @@ class Desktop:
         if root is None or not isinstance(folder, str):
             return {"ok": False, "error": "telegram_pack_not_found"}
         source = Path(folder)
-        if (source.parent != root / _EXTERNAL_DIR / "telegram"
-                or source.resolve() != source or not source.is_dir()):
+        telegram_root = root / _EXTERNAL_DIR / "telegram"
+        if source.resolve() != source or not source.is_dir():
+            return {"ok": False, "error": "telegram_pack_not_found"}
+        ordered = None
+        if source.parent == telegram_source.ordered_destination(telegram_root):
+            ordered = next((pack for pack in telegram_source.read_exported_packs(telegram_root)
+                            if pack["path"] == source), None)
+            if ordered is None:
+                return {"ok": False, "error": "telegram_pack_not_found"}
+        elif source.parent != telegram_root or source == telegram_source.ordered_destination(telegram_root):
             return {"ok": False, "error": "telegram_pack_not_found"}
 
         import webview
@@ -483,18 +501,24 @@ class Desktop:
             return {"ok": False, "error": "telegram_zip_path_invalid"}
 
         def run():
-            images = sorted(path for path in source.iterdir()
-                            if path.suffix in {".webp", ".png"} and path.is_file()
-                            and not path.is_symlink())
+            if ordered is not None:
+                images = [(path, f"{ordered['positions'][path.name]:05}-{path.name}")
+                          for path in ordered["images"]]
+            else:
+                images = [(path, path.name) for path in sorted(source.iterdir())
+                          if path.suffix in {".webp", ".png"} and path.is_file()
+                          and not path.is_symlink()]
             if not images:
                 raise StickerApiError("telegram_pack_no_files")
             with TemporaryDirectory(prefix="stickers-", dir=output.parent) as directory:
                 temporary = Path(directory) / "pack.zip"
                 with ZipFile(temporary, "w") as archive:
-                    for image in images:
+                    for image, name in images:
                         if self._stop.is_set():
                             return {"ok": False, "status": "cancelled"}
-                        archive.write(image, image.name)
+                        if image.resolve() != image or not image.is_file():
+                            raise StickerApiError("batch_file_changed")
+                        archive.write(image, name)
                 temporary.replace(output)
             return {"ok": True, "done": len(images), "path": str(output)}
 
@@ -643,6 +667,7 @@ class Desktop:
             root = self._export_root
             sections = {}
             scan_folders = []
+            telegram_ordered = {}
             if root is not None:
                 sections[root] = {"path": str(root), "name": "导出", "depth": 0, "count": 0}
                 for platform, name in _EXPORT_PLATFORMS.items():
@@ -665,8 +690,24 @@ class Desktop:
                         }
                         scan_folders.append((folder, (folder,)))
                         if source == "telegram":
+                            ordered = telegram_source.ordered_destination(folder)
+                            packs = telegram_source.read_exported_packs(folder)
+                            telegram_ordered[folder] = (ordered, packs)
+                            if packs:
+                                sections[ordered] = {
+                                    "path": str(ordered), "name": ordered.name, "count": 0,
+                                    "external": True, "source": source, "depth": 1,
+                                    "pack_total": sum(pack["total"] for pack in packs),
+                                }
+                                for pack in packs:
+                                    path = pack["path"]
+                                    sections[path] = {
+                                        "path": str(path), "name": pack["title"], "count": 0,
+                                        "external": True, "source": source, "depth": 2,
+                                        "telegram_pack": True, "pack_total": pack["total"],
+                                    }
                             for pack in sorted(folder.iterdir()):
-                                if pack.is_dir() and pack.resolve() == pack:
+                                if pack != ordered and pack.is_dir() and pack.resolve() == pack:
                                     sections[pack] = {
                                         "path": str(pack), "name": pack.name, "count": 0,
                                         "external": True, "source": source, "depth": 1,
@@ -688,7 +729,28 @@ class Desktop:
                 scan_folders.append((folder, (folder,)))
             files = {}
             for folder, ancestors in scan_folders:
-                for path in media.scan_images(folder, include_wxgf=target == "qq"):
+                if folder in telegram_ordered:
+                    ordered, packs = telegram_ordered[folder]
+                    paths = (
+                        path for pack in packs for path in pack["images"]
+                    )
+                    # The manifest is authoritative. Do not recursively scan
+                    # the ordered export and accidentally display stale files.
+                    def unordered_images():
+                        for child in sorted(folder.iterdir(), key=lambda path: path.name.casefold()):
+                            if child == ordered or child.resolve() != child:
+                                continue
+                            if child.is_dir():
+                                yield from media.scan_images(child, include_wxgf=target == "qq")
+                            elif (child.is_file() and child.suffix != ".tmp"
+                                  and (qq_source.detect_extension(child)
+                                       or (target == "qq" and child.suffix == ".wxgf"))):
+                                yield child
+                    other = unordered_images()
+                    paths = chain(paths, other)
+                else:
+                    paths = media.scan_images(folder, include_wxgf=target == "qq")
+                for path in paths:
                     if folder in local_folders and root is not None and path.is_relative_to(root):
                         continue
                     item_id = path.as_uri()
@@ -700,6 +762,9 @@ class Desktop:
                     if parent != folder and parent in sections and sections[parent].get("external"):
                         entry["folders"].append(str(parent))
                         sections[parent]["count"] += 1
+                        if sections[parent].get("telegram_pack") and parent.parent in sections:
+                            entry["folders"].append(str(parent.parent))
+                            sections[parent.parent]["count"] += 1
             with self._lock:
                 self._files[target] = files
             imported = self._imported_paths(target, files)
