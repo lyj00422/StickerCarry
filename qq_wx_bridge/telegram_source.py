@@ -355,7 +355,10 @@ def _read_cache_index(tdata, key, wanted, snapshots):
     binlog = root / "binlog"
     if not binlog.exists():
         return root, {}, absent + [ready, binlog]
-    data = _snapshot_read(binlog, lambda path: _decrypt_tdef(path, key), snapshots)
+    try:
+        data = _snapshot_read(binlog, lambda path: _decrypt_tdef(path, key), snapshots)
+    except PermissionError as exc:
+        raise StickerApiError("telegram_cache_index_locked") from exc
     return root, index.cache_entries(data, wanted), absent + [ready]
 
 

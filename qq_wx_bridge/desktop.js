@@ -85,6 +85,7 @@ const loginMessages = {
 const errorMessages = {
   telegram_desktop_not_found: '未找到已登录的 Telegram Desktop。',
   telegram_local_data_locked: '无法读取 Telegram 本机资料，请检查登录状态和本地密码。',
+  telegram_cache_index_locked: '无法读取 Telegram 缓存索引。请右键点击系统托盘中的 Telegram 图标，选择“退出 Telegram”，再重试按贴纸包读取。',
   telegram_pack_index_unavailable: '无法安全读取贴纸包索引或缓存索引。请退出 Telegram 后重试，或手动使用全部缓存扫描（不分包）。',
   telegram_installed_packs_empty: '默认 Telegram 账户没有已添加的贴纸包，请先在客户端打开并加载贴纸。',
   telegram_cache_file_invalid: '缓存原图缺失以外的校验失败。',

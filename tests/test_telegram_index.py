@@ -348,6 +348,15 @@ class ExportTests(unittest.TestCase):
         path.write_text(json.dumps(data), encoding="utf-8")
         self.assertEqual(source.read_exported_packs(self.output.parent), [])
 
+    def test_locked_cache_index_preserves_previous_export(self):
+        self.run_export()
+        manifest = self.output / "packs.json"
+        before = manifest.read_bytes()
+        with patch.object(source, "_decrypt_tdef", side_effect=PermissionError):
+            with self.assertRaisesRegex(StickerApiError, "telegram_cache_index_locked"):
+                self.run_export()
+        self.assertEqual(manifest.read_bytes(), before)
+
     def test_no_binlog_reports_missing_without_scanning(self):
         (self.cache / "binlog").unlink()
         result = self.run_export()
