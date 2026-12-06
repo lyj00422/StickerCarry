@@ -11,10 +11,7 @@
   <main id="welcome" class="entry">
     <div class="welcome-content">
       <div class="welcome-heading">
-        <div>
-          <h1 tabindex="-1" id="welcome-title">表情互传</h1>
-          <p>点击红色连线或箭头，选择迁移方向。</p>
-        </div>
+        <h1 tabindex="-1" id="welcome-title">选择迁移方向</h1>
         <div class="route-legend" aria-label="连线说明">
           <span class="legend-available">可迁移</span>
           <span class="legend-unavailable">暂不支持</span>
@@ -28,12 +25,7 @@
           <div id="route-nodes"></div>
           <div id="route-arrows"></div>
         </div>
-        <div class="route-caption">
-          <p id="route-preview" aria-hidden="true">箭头指向接收表情的平台</p>
-          <div class="account-routes" aria-label="同平台迁移">
-            <span>QQ / 微信节点可点击，选择不同账号互传</span>
-          </div>
-        </div>
+        <p id="route-preview" aria-hidden="true"></p>
       </section>
     </div>
   </main>
@@ -156,6 +148,17 @@
         </span>
         <span class="session-chevron" aria-hidden="true">›</span>
       </button>
+      <div id="telegram-target-settings" class="telegram-target-settings role-target" hidden>
+        <div class="session-label">
+          <span class="session-role">导入</span>
+          <span class="session-name">Telegram</span>
+        </div>
+        <div class="telegram-token-label">
+          <label for="telegram-target-token">Bot Token</label>
+          <button id="telegram-token-info" class="telegram-token-info" type="button" aria-label="如何获取 Bot Token" aria-haspopup="dialog" title="如何获取 Bot Token">i</button>
+        </div>
+        <input id="telegram-target-token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 Bot Token">
+      </div>
       <div id="platform-sessions" hidden aria-hidden="true">
         <button id="qq-connect" type="button" disabled><span id="qq-session">检查中</span></button>
         <button id="wechat-connect" type="button" disabled><span id="wechat-session">检查中</span></button>
@@ -172,11 +175,12 @@
           <option value="telegram">Telegram 表情包</option>
           <option value="local">本地表情文件</option>
         </select>
-        <div id="source-telegram-fields" class="source-form" hidden>
-          <label for="telegram-source-token">Telegram 本地密码（如有）</label>
-          <input id="telegram-source-token" type="password" autocomplete="off" spellcheck="false">
+        <div id="source-telegram-fields" class="source-options" hidden>
+          <p>在 Telegram Desktop 随便打开一个聊天，点输入框旁的笑脸，切到 <strong>Stickers</strong>。</p>
+          <img class="telegram-stickers-guide" src="data:image/png;base64,<!-- telegram-stickers-guide.png -->" width="404" height="119" alt="Telegram Desktop 截图。先点输入框旁的笑脸，再点 Stickers 标签。">
+          <p>上下滚动贴纸面板，等已添加的贴纸预览都显示出来，再回来读取。</p>
+          <p>若设有本地锁定密码，读取时会在此窗口询问。</p>
           <button id="read-source-pack" class="primary" type="button">按贴纸包读取（无需联网）</button>
-          <p>读取默认账户在 Stickers 中已添加的贴纸包。本机已缓存的 WebP、TGS 和 WebM 原件可按包保存为 ZIP。</p>
         </div>
         <button id="export-source-account" class="primary" type="button" hidden>导出当前账号收藏</button>
         <div id="source-local-actions" class="source-local-actions">
@@ -186,20 +190,42 @@
       </div>
       <form class="account-dialog-actions" method="dialog"><button class="quiet" type="submit">关闭</button></form>
     </dialog>
+    <dialog id="telegram-unlock-dialog" aria-labelledby="telegram-unlock-title">
+      <h2 id="telegram-unlock-title">解锁 Telegram 本机贴纸</h2>
+      <form id="telegram-unlock-form" class="source-form">
+        <label for="telegram-source-token">Telegram Desktop 本地锁定密码</label>
+        <p id="telegram-unlock-help">填写打开 Telegram Desktop 锁定界面时用来解锁的密码。账号密码、两步验证密码和验证码都不适用。</p>
+        <p id="telegram-unlock-error" class="error" role="alert" hidden>解锁失败，请检查本地锁定密码后重试。</p>
+        <input id="telegram-source-token" type="password" autocomplete="off" spellcheck="false" maxlength="256" required autofocus aria-describedby="telegram-unlock-help">
+        <div class="account-dialog-actions">
+          <button id="telegram-unlock-cancel" class="quiet" type="button">取消读取</button>
+          <button class="primary" type="submit">解锁并继续读取</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="telegram-token-dialog" aria-labelledby="telegram-token-title">
+      <h2 id="telegram-token-title">如何获取 Bot Token</h2>
+      <ol class="field-steps">
+        <li>在 Telegram 搜索官方 <strong>@BotFather</strong>，发送 <strong><code>/newbot</code></strong> 创建机器人。按提示输入名称和<strong>以 <code>bot</code> 结尾的用户名</strong>。</li>
+        <li>复制 BotFather 回复里的<strong>完整 Bot Token</strong>，粘贴到左下角。已有机器人可发送 <strong><code>/mybots</code></strong>，选中机器人后查看 <strong>API Token</strong>。</li>
+        <li>用<strong>接收贴纸的 Telegram 账号</strong>打开你的机器人，发送 <strong><code>/start</code></strong>。</li>
+      </ol>
+      <form class="account-dialog-actions" method="dialog"><button class="quiet" type="submit">关闭</button></form>
+    </dialog>
     <dialog id="telegram-dialog" aria-labelledby="telegram-dialog-title">
       <h2 id="telegram-dialog-title">创建 Telegram 表情包</h2>
       <form id="telegram-create-form" class="source-form">
         <p id="telegram-selection"></p>
-        <p>在 Telegram 中先启动你的机器人。表情包将归属于下方填写的用户。</p>
-        <label for="telegram-owner">目标 Telegram 用户数字 ID</label>
+        <label for="telegram-owner">接收表情包的 Telegram 用户 ID</label>
         <input id="telegram-owner" inputmode="numeric" pattern="[1-9][0-9]{0,15}" maxlength="16" required>
+        <details class="field-help"><summary>怎么找到自己的数字 ID？</summary><p>在 Telegram Desktop 打开与机器人的聊天，从「⋮」选择「导出聊天记录」，格式选 JSON。找到你发送的 <code>/start</code> 消息的 <code>from_id</code>。如果显示 <code>user123456789</code>，只填 <code>123456789</code>。</p></details>
         <label for="telegram-title">表情包名称</label>
         <input id="telegram-title" maxlength="64" required>
-        <label for="telegram-target-token">Telegram Bot Token</label>
-        <input id="telegram-target-token" type="password" autocomplete="off" spellcheck="false" required>
-        <button type="submit" class="primary">创建并获取链接</button>
+        <div class="account-dialog-actions">
+          <button id="telegram-create-cancel" class="quiet" type="button">关闭</button>
+          <button type="submit" class="primary">创建并获取链接</button>
+        </div>
       </form>
-      <form class="account-dialog-actions" method="dialog"><button class="quiet" type="submit">关闭</button></form>
     </dialog>
     <dialog id="account-dialog" aria-labelledby="account-dialog-title">
       <h2 id="account-dialog-title"></h2>

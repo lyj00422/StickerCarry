@@ -138,6 +138,10 @@ def _aes_key_iv(key, msg_key):
             sha_a[8:20] + sha_b[:8] + sha_c[16:20] + sha_d[:8])
 
 
+class _LocalKeyMismatch(ValueError):
+    """The decrypted Telegram data did not match its verification digest."""
+
+
 def _decrypt_local(encrypted, pass_key):
     import tgcrypto
 
@@ -146,7 +150,7 @@ def _decrypt_local(encrypted, pass_key):
     msg_key = encrypted[:16]
     decrypted = bytearray(tgcrypto.ige256_decrypt(encrypted[16:], *_aes_key_iv(pass_key, msg_key)))
     if hashlib.sha1(decrypted).digest()[:16] != msg_key:
-        raise ValueError("Telegram local password is incorrect or cache is invalid")
+        raise _LocalKeyMismatch("Telegram local password is incorrect or cache is invalid")
     size = struct.unpack_from("<I", decrypted)[0]
     if size < 4 or size > len(decrypted):
         raise ValueError("invalid Telegram key data")
@@ -170,6 +174,8 @@ def _local_key(path, passcode):
     salt = read_byte_array()
     encrypted_key = read_byte_array()
     read_byte_array()
+    if len(salt) != 32 or len(encrypted_key) != 288:
+        raise ValueError("invalid Telegram local key envelope")
     key = hashlib.sha512(salt + passcode.encode("utf-8") + salt).digest()
     pass_key = hashlib.pbkdf2_hmac("sha512", key, salt, 100_000 if passcode else 1, 256)
     return _decrypt_local(encrypted_key, pass_key)
@@ -480,6 +486,9 @@ def export_installed_packs(output, *, passcode="", should_stop, on_progress):
         key = _snapshot_read(key_path, lambda path: _local_key(path, passcode), snapshots)
         if len(key) != 256:
             raise ValueError("invalid local key")
+    except _LocalKeyMismatch:
+        error = "telegram_local_password_retry" if passcode else "telegram_local_password_required"
+        raise StickerApiError(error) from None
     except (OSError, ValueError, IndexError, struct.error):
         raise StickerApiError("telegram_local_data_locked") from None
     try:

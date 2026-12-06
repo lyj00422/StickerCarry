@@ -211,6 +211,30 @@ class IndexTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 source._local_key(root / "key_datas", "wrong")
 
+    @unittest.skipUnless(importlib.util.find_spec("tgcrypto"), "tgcrypto is not installed")
+    def test_local_password_errors_are_distinct_from_damaged_key_data(self):
+        salt = bytes(range(32))
+        passcode = "fixture-only"
+        hashed = hashlib.sha512(salt + passcode.encode() + salt).digest()
+        pass_key = hashlib.pbkdf2_hmac("sha512", hashed, salt, 100_000, 256)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            key_path = root / "key_datas"
+            output = source.ordered_destination(root / "telegram")
+            tdf(key_path, blob(salt) + blob(encrypted_local(pass_key, bytes(256))) + blob(b""))
+            with patch.object(source, "find_tdata_path", return_value=root):
+                for entered, error in (("", "telegram_local_password_required"),
+                                       ("wrong", "telegram_local_password_retry")):
+                    with self.subTest(error=error), self.assertRaisesRegex(StickerApiError, error):
+                        source.export_installed_packs(output, passcode=entered,
+                                                      should_stop=lambda: False, on_progress=Mock())
+                tdf(key_path, blob(salt) + blob(bytes(32)) + blob(b""))
+                with self.assertRaisesRegex(StickerApiError, "telegram_local_data_locked"):
+                    source.export_installed_packs(output, should_stop=lambda: False, on_progress=Mock())
+                key_path.write_bytes(b"TDF$" + bytes(32))
+                with self.assertRaisesRegex(StickerApiError, "telegram_local_data_locked"):
+                    source.export_installed_packs(output, should_stop=lambda: False, on_progress=Mock())
+
     def test_xxh32_known_vectors(self):
         self.assertEqual(index.xxh32(b""), 0x02CC5D05)
         self.assertEqual(index.xxh32(b"a"), 0x550D7456)

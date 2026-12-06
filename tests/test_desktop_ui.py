@@ -213,9 +213,10 @@ class DesktopUiTests(unittest.TestCase):
         expect(page.get_by_role("banner")).to_have_count(0)
         welcome = page.locator("#welcome")
         expect(welcome.get_by_role("button")).to_have_count(14)
-        expect(welcome.locator(".route-node small")).to_have_text(["抖音", "小红书", "QQ", "微信", "Telegram"])
-        self.assertEqual(welcome.locator('.route-node[data-platform="qq"] small').evaluate("el => getComputedStyle(el, '::after').content"), '"不同账号互传"')
-        self.assertEqual(welcome.locator('.route-node[data-platform="wechat"] small').evaluate("el => getComputedStyle(el, '::after').content"), '"不同账号互传"')
+        expect(welcome.get_by_role("heading", name="选择迁移方向")).to_be_visible()
+        expect(welcome.locator(".route-node small")).to_have_text(["抖音", "小红书", "QQ账号互传", "微信账号互传", "Telegram"])
+        for platform in ("QQ", "微信"):
+            expect(welcome.get_by_role("button", name=f"{platform}账号互传")).to_have_text(f"{platform}账号互传")
         expect(welcome.locator(".route-node")).to_have_count(5)
         expect(welcome.locator(".route-stroke.unavailable")).to_have_count(8)
         expect(welcome.get_by_text("外部表情")).to_have_count(0)
@@ -558,6 +559,20 @@ class DesktopUiTests(unittest.TestCase):
         ])
         self.assertEqual(self.errors, [])
 
+    def test_telegram_desktop_guide_is_visible_in_source_dialog(self):
+        page = self.page
+        page.set_viewport_size({"width": 800, "height": 540})
+        self.enter("#telegram-to-wechat")
+        source = page.get_by_role("dialog", name="读取 Telegram 贴纸")
+        screenshot = source.get_by_role("img", name="Telegram Desktop 截图。", exact=False)
+        expect(screenshot).to_be_in_viewport(ratio=1)
+        screenshot.evaluate("image => image.decode()")
+        expect(source).to_contain_text("随便打开一个聊天")
+        expect(source).to_contain_text("等已添加的贴纸预览都显示出来")
+        expect(page.locator("#read-source-pack")).to_be_in_viewport()
+        self.assertEqual(page.evaluate("mock.calls"), [])
+        self.assertEqual(self.errors, [])
+
     def test_telegram_pack_source_and_publish_link(self):
         page = self.page
         page.evaluate("""() => {
@@ -605,9 +620,9 @@ class DesktopUiTests(unittest.TestCase):
         expect(page.locator("#source-dialog-title")).to_have_text("读取 Telegram 贴纸")
         expect(page.locator("#read-source-pack")).to_be_enabled()
         expect(page.locator("#read-source-cache")).to_have_count(0)
-        page.locator("#telegram-source-token").fill("fixture-passcode")
+        expect(page.locator("#telegram-unlock-dialog")).to_be_hidden()
+        expect(page.locator("#source-telegram-fields")).to_contain_text("读取时会在此窗口询问")
         page.locator("#read-source-pack").click()
-        expect(page.locator("#telegram-source-token")).to_have_value("")
         expect(page.locator("#folder-title")).to_have_text("sample_pack（已缓存 2/3）")
         expect(page.locator("#message")).to_contain_text("仅预览 1 张")
         expect(page.get_by_role("button", name="Unrelated folder")).to_have_count(0)
@@ -623,22 +638,98 @@ class DesktopUiTests(unittest.TestCase):
         self.enter("#qq-to-telegram")
         expect(page.locator("#export")).to_have_text("导出 QQ 收藏")
         expect(page.locator("#import-filter")).to_be_hidden()
+        page.set_viewport_size({"width": 800, "height": 540})
+        token = page.get_by_label("Bot Token", exact=True)
+        expect(token).to_be_in_viewport()
+        expect(token).to_have_attribute("type", "password")
+        page.get_by_role("button", name="如何获取 Bot Token").click()
+        token_help = page.get_by_role("dialog", name="如何获取 Bot Token")
+        expect(token_help.locator("strong").filter(has_text="@BotFather")).to_be_visible()
+        expect(token_help).to_contain_text("/newbot")
+        expect(token_help).to_contain_text("/mybots")
+        expect(token_help).to_contain_text("/start")
+        token_help.get_by_role("button", name="关闭").click()
         page.get_by_role("button", name="sample_pack（2/3）", exact=True).click()
-        page.get_by_role("button", name="sample.webp").click()
-        page.locator("#register").click()
+        page.locator("#register-all").click()
+        expect(token).to_be_focused()
+        expect(page.locator("#message")).to_have_text("请先填写 Bot Token。")
+        token.fill("fixture-token")
+        page.locator("#register-all").click()
         expect(page.locator("#telegram-dialog")).to_be_visible()
+        expect(page.locator("#telegram-selection")).to_contain_text("已选 1 张")
+        page.get_by_text("怎么找到自己的数字 ID？", exact=True).click()
+        expect(page.get_by_text("from_id", exact=True)).to_be_visible()
         page.locator("#telegram-owner").fill("123456")
         page.locator("#telegram-title").fill("试用")
-        page.locator("#telegram-target-token").fill("fixture-token")
         page.get_by_role("button", name="创建并获取链接").click()
-        expect(page.locator("#telegram-target-token")).to_have_value("")
         expect(page.locator("#telegram-pack-url")).to_be_visible()
         expect(page.locator("#telegram-pack-url")).to_have_value("https://t.me/addstickers/bridge_by_fixture_bot")
+        expect(token).to_have_value("fixture-token")
+        page.locator("#home").click()
+        expect(page.locator("#telegram-target-token")).to_have_value("")
         self.assertEqual(page.evaluate("mock.calls"), [
-            ["telegram", "desktop_packs", "fixture-passcode"],
+            ["telegram", "desktop_packs", ""],
             ["save", "telegram/ordered/sample_pack"],
             [["sticker"], "fixture-token", "123456", "试用"],
         ])
+        self.assertEqual(self.errors, [])
+
+    def test_telegram_local_password_is_requested_retried_and_cancelled(self):
+        page = self.page
+        page.evaluate("""() => {
+            const api = pywebview.api;
+            api.import_external = async (...args) => {
+                mock.calls.push(args);
+                const passcode = args[2];
+                const errors = {
+                    '': 'telegram_local_password_required',
+                    wrong: 'telegram_local_password_retry',
+                    damaged: 'telegram_local_data_locked',
+                };
+                const error = errors[passcode];
+                const result = error ? {error} : {
+                    ok: true, added: 1, reused: 0, total: 1, pack_count: 1,
+                    failed: [], missing: 0, unsupported: 0, invalid: 0,
+                };
+                mock.task = {running: false, result};
+                return {ok: true};
+            };
+        }""")
+        self.enter("#telegram-to-wechat")
+        dialog = page.get_by_role("dialog", name="解锁 Telegram 本机贴纸")
+        passcode = page.get_by_label("Telegram Desktop 本地锁定密码", exact=True)
+        expect(passcode).to_be_hidden()
+        page.locator("#read-source-pack").click()
+        expect(dialog).to_be_visible()
+        expect(passcode).to_be_focused()
+        expect(dialog).to_contain_text("两步验证密码")
+        passcode.press("Enter")
+        expect(dialog).to_be_visible()
+        passcode.fill("wrong")
+        passcode.press("Enter")
+        expect(dialog.get_by_role("alert")).to_be_visible()
+        expect(passcode).to_have_value("")
+        passcode.fill("  correct  ")
+        passcode.press("Enter")
+        expect(dialog).to_be_hidden()
+        expect(page.locator("#message")).to_contain_text("已读取 1 个贴纸包")
+
+        page.locator("#export").click()
+        page.locator("#read-source-pack").click()
+        expect(dialog).to_be_visible()
+        passcode.fill("discarded")
+        passcode.press("Escape")
+        expect(dialog).to_be_hidden()
+        expect(passcode).to_have_value("")
+        expect(page.locator("#message")).to_have_text("")
+        page.locator("#export").click()
+        page.locator("#read-source-pack").click()
+        passcode.fill("damaged")
+        passcode.press("Enter")
+        expect(page.locator("#message")).to_contain_text("无法读取 Telegram 本机资料")
+        expect(dialog).to_be_hidden()
+        self.assertEqual(page.evaluate("mock.calls.map(args => args[2])"),
+                         ["", "wrong", "  correct  ", "", "", "damaged"])
         self.assertEqual(self.errors, [])
 
     def test_account_status_stays_visible_in_the_workspace(self):

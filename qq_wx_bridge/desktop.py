@@ -1074,7 +1074,9 @@ def _desktop_html():
         asset = Path(__file__).with_name(name).read_text(encoding="utf-8")
         template = template.replace(f"/* {name} */", asset, 1)
     icons = Path(__file__).with_name("platform-icons.svg").read_text(encoding="utf-8")
-    return template.replace("<!-- platform-icons.svg -->", icons, 1)
+    template = template.replace("<!-- platform-icons.svg -->", icons, 1)
+    guide = Path(__file__).with_name("telegram-stickers-guide.png").read_bytes()
+    return template.replace("<!-- telegram-stickers-guide.png -->", base64.b64encode(guide).decode("ascii"), 1)
 
 
 def launch(args):

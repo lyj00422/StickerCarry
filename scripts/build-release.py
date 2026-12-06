@@ -91,7 +91,10 @@ def build_release(node_zip, installer, staging, version):
     ]
     desktop_assets = [
         arg
-        for name in ("desktop.html", "desktop.css", "desktop.js", "platform-icons.svg", "app-icon.svg", "app-icon.ico")
+        for name in (
+            "desktop.html", "desktop.css", "desktop.js", "platform-icons.svg",
+            "app-icon.svg", "app-icon.ico", "telegram-stickers-guide.png",
+        )
         for arg in ("--add-data", f"{ROOT / 'qq_wx_bridge' / name};qq_wx_bridge")
     ]
     subprocess.run(

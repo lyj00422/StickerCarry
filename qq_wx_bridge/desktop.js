@@ -33,14 +33,6 @@ for (const source of ['douyin', 'xiaohongshu']) {
     routes[`${source}-to-${target}`] = { source, target };
   }
 }
-const sourceHelp = {
-  douyin: '点击左上角“登录抖音账号”并扫码。检测到登录后网页会自动关闭，按钮变绿；点击它读取收藏。可切换账号后读取其他账号。',
-  xiaohongshu: '',
-  telegram: '读取 Telegram「Stickers」中已添加的贴纸包，按原包分组。',
-  qq: '登录 QQ 并导出当前账号的收藏表情。',
-  wechat: '登录微信并导出当前账号的收藏表情。',
-  local: '选择 PNG、JPEG、GIF、WebP 图片、ZIP 压缩包或图片文件夹。',
-};
 const emptyLibrary = () => ({ folders: [], items: [] });
 let library = emptyLibrary();
 let items = [];
@@ -84,7 +76,7 @@ const loginMessages = {
 };
 const errorMessages = {
   telegram_desktop_not_found: '未找到已登录的 Telegram Desktop。',
-  telegram_local_data_locked: '无法读取 Telegram 本机资料，请检查登录状态和本地密码。',
+  telegram_local_data_locked: '无法读取 Telegram 本机资料，请确认客户端已登录。',
   telegram_cache_index_locked: '无法读取 Telegram 缓存索引。请右键点击系统托盘中的 Telegram 图标，选择“退出 Telegram”，再重试按贴纸包读取。',
   telegram_pack_index_unavailable: '无法读取贴纸包索引或缓存索引。请稍等片刻后重试。',
   telegram_installed_packs_empty: '默认 Telegram 账户没有已添加的贴纸包，请先在客户端打开并加载贴纸。',
@@ -225,7 +217,7 @@ function sourceAccount() {
 }
 
 function pendingImports() {
-  const scoped = isAccountTransfer() || (isExternal() && folder);
+  const scoped = isAccountTransfer() || ((isExternal() || target === 'telegram') && folder);
   return library.items.filter(item => !item.imported && !item.archive_only && (!scoped || item.folders.includes(folder)));
 }
 
@@ -260,14 +252,7 @@ function renderRoleConnections() {
     setText(roleLabel.id, role.label);
     setText(platformLabel.id, platform.name);
     if (!Object.hasOwn(sessions, role.platform)) {
-      const isTelegramTarget = role.id === 'target' && role.platform === 'telegram';
-      button.hidden = !isTelegramTarget;
-      if (!isTelegramTarget) continue;
-      setText(state.id, '需 Bot Token');
-      state.dataset.state = 'external';
-      button.disabled = busy || favoritesLoading;
-      button.title = `${role.label} · ${platform.name} · 需 Bot Token`;
-      button.setAttribute('aria-label', button.title);
+      button.hidden = true;
       continue;
     }
     button.hidden = false;
@@ -324,6 +309,7 @@ function invalidateNavigation() {
   ++previewGeneration;
   ++loginGeneration;
   loginIntent = null;
+  el('telegram-target-token').value = '';
 }
 
 function enterAccountTransfer(platform) {
@@ -348,6 +334,7 @@ function openDirection(id, focus = el('folder-title')) {
   const accountTransfer = isAccountTransfer();
   const external = isExternal();
   const publishing = platform === 'telegram';
+  el('telegram-target-settings').hidden = !publishing;
   const sourceName = platforms[source].short;
   setText('route-source', sourceName);
   setText('route-target', platforms[platform].short);
@@ -408,13 +395,7 @@ function showWorkspaceFocus(focus) {
 
 function openRoleAccount(role, trigger) {
   const platform = routes[route][role];
-  if (!Object.hasOwn(sessions, platform)) {
-    if (platform === 'telegram' && role === 'target') {
-      if (selection.size) openTelegramDialog([...selection]);
-      else message('选择 Telegram 贴纸后，使用 Bot Token 创建贴纸包。');
-    }
-    return;
-  }
+  if (!Object.hasOwn(sessions, platform)) return;
   const session = sessions[platform];
   if (session.state !== 'succeeded' && session.state !== 'reconnecting') {
     void signIn(platform, null, trigger);
@@ -590,7 +571,9 @@ function updateControls() {
   el('qq-account').disabled = busy || favoritesLoading;
   if (managing) renderFavoriteControls();
   for (const id of ['add', 'reload']) el(id).disabled = locked;
-  for (const id of ['home', 'direction-toggle', 'source-connect', 'target-connect']) el(id).disabled = busy || favoritesLoading;
+  for (const id of ['home', 'direction-toggle', 'source-connect', 'target-connect', 'telegram-target-token', 'telegram-token-info']) {
+    el(id).disabled = busy || favoritesLoading;
+  }
 }
 
 function updateEmptyState() {
@@ -600,15 +583,8 @@ function updateEmptyState() {
     setText('empty-title', '正在读取表情库…');
   } else if (loadFailed) {
     setText('empty-title', '无法读取表情库');
-  } else if (folder === null) {
-    setText('empty-title', target === 'telegram' ? '选择要创建贴纸包的图片。' : isExternal()
-      ? routes[route].source === 'douyin'
-        ? (douyinReady ? `已登录抖音账号 ${douyinAccount}。点击左上角绿色按钮读取收藏；需要其他账号时点“切换抖音账号”。`
-          : sourceHelp.douyin)
-        : (sourceHelp[routes[route].source] || '暂无表情')
-      : isAccountTransfer()
-      ? '先导出来源账号的收藏，再登录另一个账号导入。'
-      : '可直接导出收藏，或从左侧选择文件夹。');
+  } else if (folder === null && routes[route].source === 'douyin') {
+    setText('empty-title', '尚未读取抖音收藏');
   } else if (filter !== 'all') {
     setText('empty-title', filter === 'imported' ? '暂无已导入表情' : '暂无待导入表情');
   } else {
@@ -783,6 +759,9 @@ function refreshLibrary() {
 
 async function run(kind, input, preparedStart = null) {
   if (busy) return;
+  const current = navigation;
+  const readingTelegram = kind === 'external' && input?.[1] === 'desktop_packs';
+  let unlockError;
   const registerArgs = [input, target];
   if (kind === 'register' && isAccountTransfer()) {
     const source = sourceAccount();
@@ -803,12 +782,12 @@ async function run(kind, input, preparedStart = null) {
   const progress = el('progress');
   progress.hidden = false;
   progress.removeAttribute('value');
-  message({
+  message(readingTelegram ? '正在读取 Telegram 贴纸… 如需本地锁定密码，将在此窗口询问。' : ({
     register: '正在添加到收藏…',
     favorites: '正在应用收藏修改…',
     external: '正在读取来源图片…',
     save_telegram_pack: '正在保存 Telegram 表情包…',
-  }[kind] || '正在导出原图…');
+  }[kind] || '正在导出原图…'));
   try {
     let start = preparedStart ? await preparedStart : null;
     if (!start && kind === 'export') start = await api().export_qq();
@@ -823,7 +802,13 @@ async function run(kind, input, preparedStart = null) {
     while (true) {
       const task = await api().task();
       if (!task.running) {
-        await finishTask(kind, task);
+        const error = task.result?.error;
+        if (readingTelegram && ['telegram_local_password_required', 'telegram_local_password_retry'].includes(error)) {
+          if (el('stop').disabled) message('已停止');
+          else unlockError = error;
+        } else {
+          await finishTask(kind, task);
+        }
         break;
       }
       if (task.total) {
@@ -847,6 +832,9 @@ async function run(kind, input, preparedStart = null) {
     el('stop').hidden = true;
     updateControls();
     void drainFavoritePreviews();
+  }
+  if (unlockError && current === navigation && !el('workspace').hidden) {
+    openTelegramUnlock(unlockError === 'telegram_local_password_retry');
   }
 }
 
@@ -1342,9 +1330,15 @@ function renderRouteMap() {
       launch.className = 'platform-node-hit';
       launch.disabled = true;
       launch.setAttribute('aria-label', `${platforms[platform].name}账号互传`);
+      const action = document.createElement('span');
+      action.className = 'platform-node-action';
+      action.textContent = '账号互传';
+      label.append(action);
+      launch.append(icon, label);
       node.append(launch);
+    } else {
+      node.append(icon, label);
     }
-    node.append(icon, label);
     el('route-nodes').append(node);
   }
 
@@ -1411,11 +1405,10 @@ function renderRouteMap() {
     const pair = routes[id];
     diagram.querySelectorAll('[data-highlight]').forEach(node => node.removeAttribute('data-highlight'));
     const preview = el('route-preview');
-    preview.toggleAttribute('data-active', Boolean(pair));
     if (!pair) {
       guide.removeAttribute('d');
       trace.removeAttribute('d');
-      preview.textContent = '箭头指向接收表情的平台';
+      preview.textContent = '';
       return;
     }
     const { full, segment } = traces.get(id);
@@ -1491,14 +1484,17 @@ el('export').addEventListener('click', async event => {
       const result = await api().open_douyin_login();
       if (!result.ok) throw new Error(result.error || 'douyin_login_window_missing');
       setText('export', '等待抖音扫码登录…');
-      setText('empty-title', '请在左上角抖音按钮登录账号并扫码。检测到登录后，网页会自动关闭，按钮变绿；再点它读取收藏。');
+      setText('empty-title', '等待抖音扫码');
       void watchDouyinLogin();
     } catch (error) {
       message(describe(error.message), true);
     }
     return;
   }
-  if (isExternal()) return;
+  if (isExternal()) {
+    openSourceDialog(source);
+    return;
+  }
   signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), event.currentTarget);
 });
 el('change-douyin-account').addEventListener('click', async () => {
@@ -1515,7 +1511,7 @@ el('change-douyin-account').addEventListener('click', async () => {
   try {
     const result = await api().open_douyin_login(true);
     if (!result.ok) throw new Error(result.error || 'douyin_login_window_missing');
-    setText('empty-title', '请在左上角抖音按钮登录另一个账号并扫码。');
+    setText('empty-title', '等待抖音扫码');
     void watchDouyinLogin();
   } catch (error) {
     message(describe(error.message), true);
@@ -1534,14 +1530,13 @@ async function watchDouyinLogin() {
         setText('export', `读取抖音收藏 · ${douyinAccount}`);
         el('export').classList.add('douyin-ready');
         el('change-douyin-account').hidden = false;
-        setText('empty-title', '抖音已登录。点击左上角绿色按钮读取该账号收藏；需要其他账号时点旁边的“切换抖音账号”。');
         updateEmptyState();
         return;
       }
       if (status.state === 'idle') {
         setText('export', '登录抖音账号');
         el('export').classList.remove('douyin-ready');
-        setText('empty-title', '抖音登录窗口已关闭。点击左上角“登录抖音账号”重新登录。');
+        updateEmptyState();
         return;
       }
     } catch { await wait(1200); }
@@ -1553,44 +1548,76 @@ function updateSourceDialog() {
   const account = source === 'qq' || source === 'wechat';
   el('source-telegram-fields').hidden = source !== 'telegram';
   el('export-source-account').hidden = !account;
-  el('source-local-actions').hidden = account;
-  el('read-source-pack').disabled = false;
+  el('source-local-actions').hidden = account || source === 'telegram';
   setText('read-source-files', source === 'xiaohongshu' ? '选择私信 ZIP' : '选择图片或 ZIP');
   setText('read-source-folder', source === 'xiaohongshu' ? '选择备份文件夹' : '选择文件夹');
 }
-el('telegram-source-token').addEventListener('input', updateSourceDialog);
-el('source-dialog').addEventListener('close', () => {
-  el('telegram-source-token').value = '';
-  updateSourceDialog();
-});
+el('external-source').addEventListener('change', updateSourceDialog);
+for (const [id, mode] of [['read-source-files', 'files'], ['read-source-folder', 'folder']]) {
+  el(id).addEventListener('click', () => {
+    const source = el('external-source').value;
+    el('source-dialog').close();
+    void run('external', [source, mode, '']);
+  });
+}
 el('export-source-account').addEventListener('click', () => {
   const source = el('external-source').value;
   el('source-dialog').close();
   void signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), el('export'));
 });
 el('read-source-pack').addEventListener('click', () => {
-  const passcode = el('telegram-source-token').value;
-  el('telegram-source-token').value = '';
   el('source-dialog').close();
+  void run('external', ['telegram', 'desktop_packs', '']);
+});
+
+const telegramUnlock = el('telegram-unlock-dialog');
+const telegramPasscode = el('telegram-source-token');
+function openTelegramUnlock(retry) {
+  telegramUnlock.returnValue = '';
+  telegramPasscode.value = '';
+  el('telegram-unlock-error').hidden = !retry;
+  message('等待输入 Telegram Desktop 本地锁定密码');
+  telegramUnlock.showModal();
+}
+el('telegram-unlock-cancel').addEventListener('click', () => telegramUnlock.close());
+telegramUnlock.addEventListener('close', () => {
+  if (telegramUnlock.open || telegramUnlock.returnValue === 'continue') return;
+  telegramPasscode.value = '';
+  message('');
+  el('export').focus();
+});
+el('telegram-unlock-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const passcode = telegramPasscode.value;
+  telegramPasscode.value = '';
+  telegramUnlock.close('continue');
   void run('external', ['telegram', 'desktop_packs', passcode]);
 });
+
+const telegramToken = el('telegram-target-token');
+el('telegram-token-info').addEventListener('click', () => el('telegram-token-dialog').showModal());
+
 let telegramSelection = [];
 function openTelegramDialog(ids) {
   if (!ids.length || ids.length > 50) {
     message(describe('telegram_selection_limit'), true);
     return;
   }
+  if (!telegramToken.value.trim()) {
+    message('请先填写 Bot Token。', true);
+    telegramToken.focus();
+    return;
+  }
   telegramSelection = ids;
   setText('telegram-selection', `已选 ${ids.length} 张。仅提交静态贴纸。`);
+  message('');
   el('telegram-dialog').showModal();
 }
-el('telegram-dialog').addEventListener('close', () => { el('telegram-target-token').value = ''; });
+el('telegram-create-cancel').addEventListener('click', () => el('telegram-dialog').close());
 el('telegram-create-form').addEventListener('submit', event => {
   event.preventDefault();
-  const token = el('telegram-target-token').value.trim();
-  el('telegram-target-token').value = '';
   el('telegram-dialog').close();
-  void run('telegram_pack', [telegramSelection, token, el('telegram-owner').value, el('telegram-title').value]);
+  void run('telegram_pack', [telegramSelection, telegramToken.value.trim(), el('telegram-owner').value, el('telegram-title').value]);
 });
 el('telegram-pack-url').addEventListener('click', event => event.currentTarget.select());
 el('telegram-pack-url').addEventListener('focus', event => event.currentTarget.select());
