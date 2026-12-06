@@ -511,7 +511,7 @@ async function signIn(platform, onSuccess, trigger, refresh = false) {
   }
 }
 
-async function loadLibrary() {
+async function loadLibrary({ openTelegramPack = false } = {}) {
   const current = navigation;
   const request = ++libraryRequest;
   loading = true;
@@ -545,6 +545,11 @@ async function loadLibrary() {
     const available = new Set(library.items.filter(item => !item.imported && !item.archive_only).map(item => item.id));
     for (const id of selection) {
       if (!available.has(id)) selection.delete(id);
+    }
+    if (openTelegramPack) {
+      const firstPack = library.folders.find(item => item.telegram_pack && item.count) ||
+        library.folders.find(item => item.telegram_pack);
+      if (firstPack) folder = firstPack.path;
     }
     if (folder && !library.folders.some(item => item.path === folder)) folder = null;
     renderFolders();
@@ -656,7 +661,9 @@ function createCard(item) {
   const button = document.createElement(item.imported || item.archive_only ? 'div' : 'button');
   const preview = document.createElement('span');
   const mark = document.createElement('span');
-  const label = item.archive_only ? `${item.name} · 随贴纸包保存为 ZIP` :
+  const archiveLabel = item.preview_only ? '仅预览' :
+    item.name.endsWith('.tgs') ? 'TGS 动画' : 'WebM 视频';
+  const label = item.archive_only ? `${item.name} · ${item.preview_only ? archiveLabel : '随贴纸包保存为 ZIP'}` :
     item.imported ? `${item.name} · 已导入` : item.name;
   button.className = 'card';
   button.title = label;
@@ -669,8 +676,12 @@ function createCard(item) {
   button.append(preview, mark);
   if (item.archive_only) {
     button.setAttribute('role', 'img');
-    preview.textContent = item.name.endsWith('.tgs') ? 'TGS 动画' : 'WebM 视频';
-    return { id: item.id, button, preview, archiveOnly: true };
+    const badge = document.createElement('span');
+    badge.className = 'preview-badge';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.textContent = archiveLabel;
+    button.append(badge);
+    return { id: item.id, button, preview };
   }
   if (item.imported) {
     button.classList.add('imported');
@@ -727,8 +738,7 @@ function setFilter(value) {
 
 async function fillPreviews(cards, index, current, platform) {
   for (; index < cards.length && current === previewGeneration; index += previewWorkers) {
-    const { id, preview, archiveOnly } = cards[index];
-    if (archiveOnly) continue;
+    const { id, preview } = cards[index];
     let src = previewCache.get(id);
     if (src === undefined) {
       try {
@@ -904,10 +914,11 @@ async function finishTask(kind, task) {
       folder = result.folder;
       page = 0;
       setFilter('all');
-      await loadLibrary();
+      await loadLibrary({ openTelegramPack: result.pack_count != null });
     }
+    const previewSummary = result.previews_only ? ` · 仅预览 ${result.previews_only} 张` : '';
     const summary = result.pack_count != null
-      ? `已读取 ${result.pack_count} 个贴纸包 · 已缓存 ${result.added + result.reused}/${result.total} 张 · 缺失 ${result.missing} · 不支持 ${result.unsupported} · 校验失败 ${result.invalid}`
+      ? `已读取 ${result.pack_count} 个贴纸包 · 已缓存原件 ${result.added + result.reused}/${result.total} 张${previewSummary} · 缺失原件 ${result.missing} · 不支持 ${result.unsupported} · 校验失败 ${result.invalid}`
       : result.ok
         ? `已添加 ${result.added ?? 0} 张，复用 ${result.reused ?? 0} 张，失败 ${failures.length} 项`
         : '这次未添加图片';

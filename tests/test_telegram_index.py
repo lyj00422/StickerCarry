@@ -41,11 +41,16 @@ def string(value):
     return blob(value.encode("utf-16-be"))
 
 
-def location():
-    return u32(0x80000000) + blob(b"")
+def location(payload=b""):
+    return u32(0x80000000) + blob(payload)
 
 
-def document(identifier, size, *, version=6, mime="image/webp", dc=2):
+def thumbnail_location(identifier, dc=2):
+    return location(struct.pack(">HBBIQ", dc, 0x22, ord("m"), 0, identifier)
+                    + bytes(24) + blob(b"") + i32(128) + i32(128))
+
+
+def document(identifier, size, *, version=6, mime="image/webp", dc=2, thumbnail=False):
     return b"".join((
         u64(identifier), u64(0), i32(0), blob(b""), u32(0x7FFFFFFF), u32(version),
         string("sticker.webp"), string(mime), i32(dc), u32(size),
@@ -53,7 +58,8 @@ def document(identifier, size, *, version=6, mime="image/webp", dc=2):
         struct.pack(">q", -1) if version == 6 else i32(-1),
         i32(0) if version >= 4 else b"",
         i32(0) if version >= 5 else b"",
-        location(), i32(0), location(), i32(0), i32(0), blob(b""),
+        thumbnail_location(identifier, dc) if thumbnail else location(),
+        i32(0), location(), i32(0), i32(0), blob(b""),
     ))
 
 
@@ -74,10 +80,12 @@ def header(*, timed=True):
     return bytes((0, int(timed))) + bytes(14)
 
 
-def store(identifier, place, data, *, timed=True, dc=2, checksum=None, thumb=False):
+def store(identifier, place, data, *, timed=True, dc=2, checksum=None, thumb=False, high=None):
     checksum = index.xxh32(data) if checksum is None else checksum
+    if high is None:
+        high = (0x200 if thumb else 0x100) | dc
     return (bytes((1, 2)) + len(data).to_bytes(3, "little") + place
-            + struct.pack("<IQQ", checksum, (0x200 if thumb else 0x100) | dc, identifier)
+            + struct.pack("<IQQ", checksum, high, identifier)
             + (bytes(16) if timed else b""))
 
 
@@ -232,7 +240,7 @@ class ExportTests(unittest.TestCase):
         self.green = webp("green")
         self.records = [
             sticker_set(100, "猫", [
-                document(99, len(self.red)), document(80, len(self.red)), document(2, len(self.blue)),
+                document(99, len(self.red)), document(80, len(self.red), thumbnail=True), document(2, len(self.blue)),
                 document(3, 123, mime="image/png"),
             ]),
             sticker_set(200, "狗", [document(99, len(self.red)), document(10, len(self.green))]),
@@ -245,7 +253,7 @@ class ExportTests(unittest.TestCase):
         log += batch(3, struct.pack("<QQ", 0x102, 80))
         log += store(10, b"zyxwvut", self.green, checksum=0)
         # These must never be mistaken for the missing original.
-        log += store(80, b"7654321", self.red, thumb=True)
+        log += store(80, b"7654321", self.red, high=0x6D0502)
         log += store(123, b"9999999", self.red)
         tdef(self.cache / "binlog", self.key, log)
         for place, image in [(b"1234567", self.red), (b"abcdefg", self.blue),
@@ -282,6 +290,10 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(packs[1]["images"][1].read_bytes(), self.blue)
         self.assertFalse((self.output / "pack-100/80.webp").exists())
         self.assertFalse((self.output / "pack-200/10.webp").exists())
+        self.assertEqual(result["previews_only"], 1)
+        self.assertEqual([(original and original.name, preview and preview.name)
+                          for original, preview in packs[1]["cards"]],
+                         [("99.webp", None), (None, "80.webp"), ("2.webp", None)])
         self.assertEqual(before, {p.relative_to(self.tdata): p.read_bytes() for p in self.tdata.rglob("*") if p.is_file()})
         self.write_metadata([100, 200, 300])
         result = self.run_export()
@@ -327,7 +339,11 @@ class ExportTests(unittest.TestCase):
         self.assertEqual([(pack["name"], pack["count"], pack["pack_total"]) for pack in packs],
                          [("狗", 1, 2), ("猫", 2, 4), ("未加载", 0, 2)])
         self.assertEqual([Path(item["id"]).name for item in library["items"]],
-                         ["99.webp", "99.webp", "2.webp"])
+                         ["99.webp", "99.webp", "80.webp", "2.webp"])
+        preview = library["items"][2]
+        self.assertTrue(preview["archive_only"] and preview["preview_only"])
+        self.assertTrue(desktop.thumbnail(preview["id"], "qq").startswith("data:image/webp;"))
+        self.assertEqual(desktop.register([preview["id"]], "qq")["error"], "telegram_sticker_unsupported")
         self.assertEqual(library["items"][1]["folders"], [
             str(self.output.parent), str(self.output / "pack-100"), str(self.output),
         ])

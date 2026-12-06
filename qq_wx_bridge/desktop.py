@@ -596,6 +596,8 @@ class Desktop:
         imported = set()
         if history.is_dir():
             for key, item in files.items():
+                if item.get("archive_only"):
+                    continue
                 path = item["path"]
                 try:
                     if path.stat().st_size <= MAX_SOURCE_BYTES and confirmed(
@@ -699,26 +701,30 @@ class Desktop:
             files = {}
             for folder, ancestors in scan_folders:
                 if folder in telegram_ordered:
-                    paths = (path for pack in telegram_ordered[folder] for path in pack["images"])
+                    cards = ((original, preview, pack["path"]) for pack in telegram_ordered[folder]
+                             for original, preview in pack["cards"])
                 else:
-                    paths = media.scan_images(folder, include_wxgf=target == "qq")
-                for path in paths:
+                    cards = ((path, None, path.parent) for path in media.scan_images(
+                        folder, include_wxgf=target == "qq"))
+                for original, preview, parent in cards:
+                    path = original or preview
                     if folder in local_folders and root is not None and path.is_relative_to(root):
                         continue
                     item_id = path.as_uri()
                     entry = files.setdefault(item_id, {"path": path, "folders": []})
-                    if folder in telegram_ordered and path.suffix in {".tgs", ".webm"}:
-                        entry["archive_only"] = True
+                    if folder in telegram_ordered:
+                        entry["archive_only"] = original is None or path.suffix in {".tgs", ".webm"}
+                        entry["preview_only"] = original is None
+                        entry["preview"] = preview
                     for ancestor in ancestors:
                         entry["folders"].append(str(ancestor))
-                        sections[ancestor]["count"] += 1
-                    parent = path.parent
+                        sections[ancestor]["count"] += original is not None
                     if parent != folder and parent in sections and sections[parent].get("external"):
                         entry["folders"].append(str(parent))
-                        sections[parent]["count"] += 1
+                        sections[parent]["count"] += original is not None
                         if sections[parent].get("telegram_pack") and parent.parent in sections:
                             entry["folders"].append(str(parent.parent))
-                            sections[parent.parent]["count"] += 1
+                            sections[parent.parent]["count"] += original is not None
             with self._lock:
                 self._files[target] = files
             imported = self._imported_paths(target, files)
@@ -731,6 +737,7 @@ class Desktop:
                         "folders": item["folders"],
                         "imported": key in imported,
                         **({"archive_only": True} if item.get("archive_only") else {}),
+                        **({"preview_only": True} if item.get("preview_only") else {}),
                     }
                     for key, item in files.items()
                 ],
@@ -743,7 +750,7 @@ class Desktop:
         if not item:
             return None
         try:
-            path = item["path"]
+            path = item.get("preview") or item["path"]
             if path.resolve() != path or path.stat().st_size > 16 * 1024 * 1024:
                 return None
             return self._thumbnail(path)
@@ -1034,6 +1041,8 @@ class Desktop:
             files = self._files["telegram"]
             if any(not isinstance(key, str) or key not in files for key in ids):
                 return {"ok": False, "error": "请重新选择表情"}
+            if any(files[key].get("archive_only") for key in ids):
+                return {"ok": False, "error": "telegram_sticker_unsupported"}
             paths = [files[key]["path"] for key in dict.fromkeys(ids)]
 
         def run():

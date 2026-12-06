@@ -134,6 +134,7 @@ class Document:
     size: int
     position: int
     extension: str
+    thumbnail_key: tuple[int, int] | None
 
 
 @dataclass(frozen=True)
@@ -144,12 +145,22 @@ class Pack:
     total: int
 
 
-def _skip_image(r):
-    # Modern image locations are length-prefixed. Reject legacy locations
-    # rather than guessing their variable layout.
+def _image_location(r):
+    # Modern image locations are length-prefixed.
     if r.u32() != 0x80000000:
         raise IndexFormatError("unsupported image location")
-    r.blob()
+    return r.blob()
+
+
+def _thumbnail_key(location, document_id, dc):
+    # StorageFileLocation::cacheKey for a modern document thumbnail.
+    # The location carries a size letter and must belong to this document.
+    if len(location) < 52:
+        return None
+    location_dc, kind, size_letter, _, location_id = struct.unpack_from(">HBBIQ", location)
+    if kind == 0x22 and location_dc == dc and location_id == document_id and size_letter:
+        return ((size_letter << 16) | 0x500 | dc, document_id)
+    return None
 
 
 def _document(r, position):
@@ -179,9 +190,9 @@ def _document(r, position):
             r.take(4)
     else:
         r.take(8 if version == 6 else 4)
-    _skip_image(r)
+    thumbnail = _image_location(r)
     r.take(4)
-    _skip_image(r)
+    _image_location(r)
     r.take(8)
     r.blob()  # inline thumbnail
     if not document_id or not 0 <= dc <= 255 or size > 0x7FFFFFFF:
@@ -189,7 +200,8 @@ def _document(r, position):
     extension = ""
     if kind == 3 and dc > 0 and set_type in (0, 1, 2):
         extension = STICKER_EXTENSIONS.get(mime, "")
-    return Document(document_id, dc, mime, size, position, extension)
+    return Document(document_id, dc, mime, size, position, extension,
+                    _thumbnail_key(thumbnail, document_id, dc) if extension else None)
 
 
 def installed_packs(data):
@@ -209,7 +221,7 @@ def installed_packs(data):
             raise IndexFormatError("invalid sticker set")
         document_count += abs(count)
         r.take(20)  # flags, install date, thumbnail id and type
-        _skip_image(r)
+        _image_location(r)
         docs = []
         if count >= 0:
             for position in range(1, count + 1):

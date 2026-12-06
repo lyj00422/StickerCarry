@@ -20,6 +20,7 @@ from .sticker_api import StickerApiError
 
 ORDERED_FOLDER = "Telegram 已添加贴纸包"
 _PACK_MANIFEST = "packs.json"
+_PREVIEW_DIR = ".previews"
 
 
 def _running_telegram_dirs():
@@ -310,19 +311,23 @@ def _validate_snapshot(snapshots, absent):
             raise index.IndexFormatError("index changed during export")
 
 
-def _read_sticker(root, entry, doc, key):
+def _read_cache_value(root, entry, key):
     path = root.joinpath(*entry.parts)
     if not _safe_file(path):
         raise FileNotFoundError("cache value")
-    if doc.size and doc.size != entry.size:
-        raise ValueError("cached document size mismatch")
-    # TDEF stores a block-padded value. Use the index's exact logical
-    # size, not the decrypted block length or a guessed RIFF length.
+    # TDEF stores a block-padded value. The index supplies its logical size.
     if path.stat().st_size != 116 + ((entry.size + 15) // 16) * 16:
         raise ValueError("invalid cache value length")
     data = _decrypt_tdef(path, key)[:entry.size]
     if len(data) != entry.size or index.xxh32(data) != entry.checksum:
         raise ValueError("cache value checksum mismatch")
+    return data
+
+
+def _read_sticker(root, entry, doc, key):
+    if doc.size and doc.size != entry.size:
+        raise ValueError("cached document size mismatch")
+    data = _read_cache_value(root, entry, key)
     if doc.extension == ".tgs":
         if not data.startswith(b"\x1f\x8b\x08"):
             raise ValueError("invalid TGS sticker")
@@ -338,6 +343,22 @@ def _read_sticker(root, entry, doc, key):
                 raise ValueError("unsupported cached sticker")
             image.verify()
     return data
+
+
+def _read_preview(root, entry, key):
+    if entry.size > 512 * 1024:
+        return None
+    try:
+        data = _read_cache_value(root, entry, key)
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format not in {"WEBP", "PNG", "JPEG"} or max(image.size) > 1024:
+                return None
+            image.thumbnail((168, 136))
+            with io.BytesIO() as stream:
+                image.convert("RGBA").save(stream, format="WEBP", quality=82)
+                return stream.getvalue()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
 
 
 def ordered_destination(folder):
@@ -391,21 +412,35 @@ def read_exported_packs(folder):
             if document_count > index.MAX_DOCUMENTS:
                 return []
             positions = {}
+            cards = []
+            original_files = set(images)
             last = 0
             for member in pack["members"]:
                 position = member["position"]
-                if type(position) is not int or not last < position <= total:
+                doc_id = member["id"]
+                if (type(position) is not int or not last < position <= total
+                        or not isinstance(doc_id, str) or not re.fullmatch(r"[0-9]{1,20}", doc_id)):
                     return []
                 last = position
+                original = None
                 if member["status"] == "cached":
-                    filename = filenames.get(member["id"])
+                    filename = filenames.get(doc_id)
                     if filename is None or filename in positions:
                         return []
                     positions[filename] = position
+                    if path / filename in original_files:
+                        original = path / filename
+                preview = None
+                if member.get("preview") is True:
+                    candidate = root / _PREVIEW_DIR / name / f"{doc_id}.webp"
+                    if _safe_file(candidate):
+                        preview = candidate
+                if original or preview:
+                    cards.append((original, preview))
             if list(positions) != pack["files"]:
                 return []
             result.append({"path": path, "title": pack["title"], "total": total,
-                           "images": images, "positions": positions})
+                           "images": images, "positions": positions, "cards": cards})
         return result
     except (OSError, ValueError, KeyError, TypeError):
         return []
@@ -450,6 +485,7 @@ def export_installed_packs(output, *, passcode="", should_stop, on_progress):
     try:
         packs = _read_packs(tdata, key, snapshots)
         wanted = {index.document_key(doc) for pack in packs for doc in pack.documents if doc.extension}
+        wanted.update(doc.thumbnail_key for pack in packs for doc in pack.documents if doc.thumbnail_key)
         root, entries, absent = _read_cache_index(tdata, key, wanted, snapshots)
     except (OSError, ValueError, IndexError, struct.error):
         raise StickerApiError("telegram_pack_index_unavailable") from None
@@ -461,7 +497,7 @@ def export_installed_packs(output, *, passcode="", should_stop, on_progress):
         raise StickerApiError("telegram_source_write_failed")
     output.parent.mkdir(parents=True, exist_ok=True)
     total = sum(pack.total for pack in packs)
-    added = reused = missing = unsupported = invalid = processed = 0
+    added = reused = missing = unsupported = invalid = processed = previews_only = 0
     manifest = []
     failed = []
     with TemporaryDirectory(prefix="telegram-ordered-", dir=output.parent.parent) as directory:
@@ -513,8 +549,18 @@ def export_installed_packs(output, *, passcode="", should_stop, on_progress):
                         (folder / filename).write_bytes(data)
                         files.append(filename)
                         status = "cached"
+                member = {"id": str(doc.id), "position": doc.position, "status": status}
+                if (doc.id not in seen and (status != "cached" or doc.extension != ".webp")
+                        and (thumbnail := entries.get(doc.thumbnail_key)) is not None):
+                    preview = _read_preview(root, thumbnail, key)
+                    if preview is not None:
+                        preview_dir = staged / _PREVIEW_DIR / name
+                        preview_dir.mkdir(parents=True, exist_ok=True)
+                        (preview_dir / f"{doc.id}.webp").write_bytes(preview)
+                        member["preview"] = True
+                        previews_only += status != "cached"
                 seen.add(doc.id)
-                positions.append({"id": str(doc.id), "position": doc.position, "status": status})
+                positions.append(member)
                 processed += 1
                 on_progress(processed, added + reused, {"total": total})
             manifest.append({"folder": name, "title": pack.title or name, "total": pack.total,
@@ -531,4 +577,4 @@ def export_installed_packs(output, *, passcode="", should_stop, on_progress):
     return {"ok": bool(added or reused), "added": added, "reused": reused,
             "failed": failed, "cancelled": False, "folder": str(output),
             "pack_count": len(packs), "total": total, "missing": missing,
-            "unsupported": unsupported, "invalid": invalid}
+            "unsupported": unsupported, "invalid": invalid, "previews_only": previews_only}

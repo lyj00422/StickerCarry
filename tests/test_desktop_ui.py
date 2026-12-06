@@ -575,6 +575,7 @@ class DesktopUiTests(unittest.TestCase):
                 items: mock.packLoaded ? [
                     {id: 'sticker', name: 'sample.webp', folders: [group, pack]},
                     {id: 'animation', name: 'sample.tgs', folders: [group, pack], archive_only: true},
+                    {id: 'preview', name: 'missing.webp', folders: [group, pack], archive_only: true, preview_only: true},
                     {id: 'unrelated', name: 'unrelated.webp', folders: ['local']}
                 ] : [],
             });
@@ -583,7 +584,7 @@ class DesktopUiTests(unittest.TestCase):
                 mock.packLoaded = true;
                 mock.task = { running: false, result: {
                     ok: true, added: 2, reused: 0, failed: [], folder: group,
-                    pack_count: 1, total: 3, missing: 1, unsupported: 0, invalid: 0
+                    pack_count: 1, total: 3, missing: 1, unsupported: 0, invalid: 0, previews_only: 1
                 } };
                 return { ok: true };
             };
@@ -607,12 +608,15 @@ class DesktopUiTests(unittest.TestCase):
         page.locator("#telegram-source-token").fill("fixture-passcode")
         page.locator("#read-source-pack").click()
         expect(page.locator("#telegram-source-token")).to_have_value("")
-        expect(page.locator("#folder-title")).to_have_text("Telegram 已添加贴纸包（已缓存 2/3）")
-        expect(page.locator("#save-telegram-pack")).to_be_hidden()
-        expect(page.get_by_role("button", name="Unrelated folder")).to_have_count(0)
-        page.get_by_role("button", name="sample_pack（2/3）", exact=True).click()
         expect(page.locator("#folder-title")).to_have_text("sample_pack（已缓存 2/3）")
-        expect(page.get_by_role("img", name="sample.tgs · 随贴纸包保存为 ZIP")).to_be_visible()
+        expect(page.locator("#message")).to_contain_text("仅预览 1 张")
+        expect(page.get_by_role("button", name="Unrelated folder")).to_have_count(0)
+        animation = page.get_by_role("img", name="sample.tgs · 随贴纸包保存为 ZIP")
+        expect(animation.locator("img")).to_be_visible()
+        preview = page.get_by_role("img", name="missing.webp · 仅预览")
+        expect(preview.locator("img")).to_be_visible()
+        page.locator("#select-folder").click()
+        expect(page.locator("#selection")).to_have_text("已选 1 张")
         page.locator("#save-telegram-pack").click()
         expect(page.locator("#message")).to_contain_text("已保存 1 张")
         page.locator("#home").click()

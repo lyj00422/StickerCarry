@@ -345,6 +345,15 @@ button:active:not(:disabled) { filter: brightness(.94); }
   max-height: calc(100% - 1rem);
   object-fit: contain;
 }
+.preview-badge {
+  position: absolute;
+  inset: auto .375rem .375rem auto;
+  padding: .125rem .375rem;
+  border-radius: .25rem;
+  color: var(--muted);
+  background: var(--surface);
+  font-size: .6875rem;
+}
 .card-mark {
   position: absolute;
   display: none;
