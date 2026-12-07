@@ -7,7 +7,15 @@ name = "qq-wx-bridge"
 version = "0.2.4"
 description = "Windows desktop app for transferring QQNT and WeChat stickers"
 requires-python = ">=3.11"
-dependencies = ["Pillow>=10.0", "pywebview>=6,<7; sys_platform == 'win32'"]
+dependencies = [
+    "Pillow>=10.0",
+    "curl_cffi>=0.11,<1",
+    "tgcrypto>=1.2.5",
+    "cryptography>=41",
+    "pywebview>=6,<7; sys_platform == 'win32'",
+    "uiautomator2>=3.2,<4; sys_platform == 'win32'",
+    "adbutils>=2.8,<3; sys_platform == 'win32'",
+]
 
 [project.scripts]
 qq-wx-bridge = "qq_wx_bridge.cli:main"
@@ -19,4 +27,4 @@ qq-wx-bridge-desktop = "qq_wx_bridge.cli:main"
 include = ["qq_wx_bridge*"]
 
 [tool.setuptools.package-data]
-qq_wx_bridge = ["desktop.html", "desktop.css", "desktop.js", "app-icon.svg", "app-icon.ico"]
+qq_wx_bridge = ["desktop.html", "desktop.css", "desktop.js", "platform-icons.svg", "app-icon.svg", "app-icon.ico", "telegram-stickers-guide.png"]

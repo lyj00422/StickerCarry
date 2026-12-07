@@ -116,7 +116,6 @@ def export_saved(client, output_dir, *, should_stop=None, on_progress=None):
     if not isinstance(items, list):
         raise StickerApiError("invalid_wechat_response")
     output = Path(output_dir).resolve()
-    output.mkdir(parents=True, exist_ok=True)
     files, skipped = [], []
     cancelled = False
     with TemporaryDirectory() as temporary:
@@ -152,6 +151,7 @@ def export_saved(client, output_dir, *, should_stop=None, on_progress=None):
                 if not extension:
                     raise StickerApiError("image_format_unsupported")
                 source.write_bytes(data)
+                output.mkdir(parents=True, exist_ok=True)
                 path, _ = copy_original(source, output / f"{sticker_id}{extension}")
                 files.append(str(path))
             except StickerApiError as error:

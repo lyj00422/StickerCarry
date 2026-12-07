@@ -165,6 +165,8 @@ class FavoriteTests(unittest.TestCase):
             desktop._qq_bridge = bridge
             with desktop._export_session(), patch.object(qq_bridge, "favorite_image") as fetch:
                 self.assertTrue(output.is_dir())
+                self.assertEqual(desktop.library()["folders"], [])
+                self.assertEqual(list(output.iterdir()), [])
                 for account, color in (("123456789", "red"), ("987654321", "blue")):
                     image = io.BytesIO()
                     Image.new("RGB", (12, 12), color).save(image, "PNG")
@@ -198,14 +200,14 @@ class FavoriteTests(unittest.TestCase):
                 desktop._client = client
                 self.assertTrue(desktop.export_wechat()["ok"])
                 desktop._worker.join(timeout=5)
-                self.assertTrue((output / "微信" / "wxid_example").is_dir())
+                self.assertFalse((output / "微信").exists())
                 for target in ("wechat", "qq"):
                     library = desktop.library(target)
                     self.assertEqual(
                         [(item["name"], item["depth"], item["count"]) for item in library["folders"]],
                         [
                             ("导出", 0, 2), ("QQ", 1, 2), ("123456789", 2, 1),
-                            ("987654321", 2, 1), ("微信", 1, 0), ("wxid_example", 2, 0),
+                            ("987654321", 2, 1),
                         ],
                     )
             self.assertFalse(output.exists())

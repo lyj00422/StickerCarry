@@ -10,16 +10,43 @@ const previewCache = new Map();
 const folderButtons = new Map();
 const cardButtons = new Map();
 const sessions = { wechat: { state: 'checking' }, qq: { state: 'checking' } };
-
-const directions = {
-  wechat: { short: 'WX', target: '微信', read: '导出 QQ 收藏' },
-  qq: { short: 'QQ', target: 'QQ', read: '导出微信收藏' },
+const webSources = {
+  douyin: { open: 'open_douyin_login', status: 'douyin_login_status', read: 'start_douyin_collection' },
 };
+const webSessions = { douyin: {state: 'idle'} };
+let xhsState = {state: 'idle'};
+let xhsRequest = null;
+let xhsDetectionAttempted = false;
+
+const platforms = {
+  wechat: { short: 'WX', name: '微信', exportLabel: '导出微信收藏' },
+  qq: { short: 'QQ', name: 'QQ', exportLabel: '导出 QQ 收藏' },
+  telegram: { short: 'Telegram', name: 'Telegram' },
+  douyin: { short: '抖音', name: '抖音' },
+  xiaohongshu: { short: '小红书', name: '小红书' },
+};
+const routes = {
+  wechat: { source: 'qq', target: 'wechat' },
+  'to-qq': { source: 'wechat', target: 'qq' },
+  'qq-to-qq': { source: 'qq', target: 'qq' },
+  'wechat-to-wechat': { source: 'wechat', target: 'wechat' },
+  'telegram-to-telegram': { source: 'telegram', target: 'telegram' },
+  'qq-to-telegram': { source: 'qq', target: 'telegram' },
+  'wechat-to-telegram': { source: 'wechat', target: 'telegram' },
+  'telegram-to-qq': { source: 'telegram', target: 'qq' },
+  'telegram-to-wechat': { source: 'telegram', target: 'wechat' },
+  'douyin-to-xiaohongshu': { source: 'douyin', target: 'xiaohongshu' },
+};
+for (const target of ['qq', 'wechat', 'telegram']) {
+  routes[`douyin-to-${target}`] = { source: 'douyin', target };
+  routes[`${target}-to-xiaohongshu`] = { source: target, target: 'xiaohongshu' };
+}
 const emptyLibrary = () => ({ folders: [], items: [] });
 let library = emptyLibrary();
 let items = [];
 let folder = null;
 let page = 0;
+let route = 'wechat';
 let target = 'wechat';
 let filter = 'all';
 let managing = false;
@@ -41,6 +68,8 @@ let libraryRequest = 0;
 let previewGeneration = 0;
 let loginGeneration = 0;
 let loginIntent = null;
+let webLoginGeneration = 0;
+let switchingSource = false;
 
 const loginMessages = {
   idle: '等待登录', preparing: '正在准备 QQ 运行文件，首次使用可能需要下载…',
@@ -53,6 +82,31 @@ const loginMessages = {
   cancelled: '登录已取消', needs_login: '需要扫码登录',
 };
 const errorMessages = {
+  telegram_desktop_not_found: '未找到已登录的 Telegram Desktop。',
+  telegram_local_data_locked: '无法读取 Telegram 本机资料，请确认客户端已登录。',
+  telegram_cache_index_locked: '无法读取 Telegram 缓存索引。请右键点击系统托盘中的 Telegram 图标，选择“退出 Telegram”，再重试按贴纸包读取。',
+  telegram_pack_index_unavailable: '无法读取贴纸包索引或缓存索引。请稍等片刻后重试。',
+  telegram_installed_packs_empty: '默认 Telegram 账户没有已添加的贴纸包，请先在客户端打开并加载贴纸。',
+  telegram_cache_file_invalid: '缓存原图缺失以外的校验失败。',
+  telegram_source_write_failed: '无法保存 Telegram 贴纸文件。',
+  task_failed: '任务意外中断，请重试；若再次发生，请把此提示发给我。',
+  telegram_network_error: '连接 Telegram 失败，请检查网络。',
+  telegram_rate_limited: 'Telegram 请求过于频繁，请稍后重试。',
+  telegram_token_invalid: 'Telegram Bot Token 无效。',
+  telegram_bot_username_unsupported: 'Telegram 机器人用户名不受支持。',
+  telegram_owner_invalid: 'Telegram 用户数字 ID 无效。',
+  telegram_owner_unavailable: '无法找到 Telegram 目标用户，请先在目标账号启动机器人。',
+  telegram_title_invalid: '表情包名称须为 1 至 64 个字符。',
+  telegram_selection_limit: '每个 Telegram 表情包最多选择 50 张。',
+  telegram_pack_not_found: '找不到 Telegram 表情包。',
+  telegram_pack_no_files: '没有可保存的贴纸。',
+  telegram_zip_path_invalid: '请选择应用临时目录以外的位置。',
+  telegram_sticker_unsupported: '当前不支持此贴纸格式。',
+  telegram_sticker_too_large: '贴纸超过 Telegram 的 512 KB 限制。',
+  telegram_no_static_stickers: '没有可创建为贴纸的图片。',
+  telegram_response_invalid: 'Telegram 返回了无法识别的响应。',
+  telegram_request_failed: 'Telegram 拒绝了请求，请检查表情包信息。',
+  telegram_pack_mismatch: 'Telegram 返回的表情包与本次选择不一致。',
   native_backend_unavailable: '微信组件未安装，请按项目说明安装后重试',
   native_store_error: '无法打开微信资料，请检查资料目录或关闭正在使用它的应用',
   native_account_error: '无法初始化微信账号',
@@ -64,6 +118,43 @@ const errorMessages = {
   qq_favorites_unavailable: '当前 QQ 组件无法读写收藏表情',
   qq_login_required: '请先登录目标 QQ', qq_login_failed: 'QQ 登录失败，请重新连接',
   wechat_login_required: '请先登录目标微信',
+  target_account_changed: '目标账号已变化，请确认目标账号后重试。',
+  source_export_not_found: '请先导出来源账号的收藏。',
+  same_transfer_account: '请登录与来源不同的目标账号。',
+  source_invalid: '请选择有效的来源和读取方式。',
+  source_read_failed: '无法读取来源文件。',
+  source_archive_invalid: '无法打开这个 ZIP 文件。',
+  source_write_failed: '无法保存图片到本次导入目录。',
+  source_image_unsupported: '未读到支持的图片格式。',
+  douyin_login_required: '未读取到抖音登录 Cookie。请在应用内的抖音窗口完成登录后重试。',
+  douyin_login_window_missing: '请先打开抖音登录窗口。',
+  douyin_collection_unavailable: '抖音暂未返回收藏表情列表，可改用已导出的文件。',
+  douyin_image_unavailable: '抖音表情原件下载失败。',
+  xhs_adb_not_found: '没有检测到 MuMu。请安装并启动 MuMu，再在模拟器中登录小红书；也可以在手动设置里指定 adb.exe。',
+  xhs_adb_failed: 'adb 命令执行失败，请确认 adb 路径和 MuMu 连接。',
+  xhs_endpoint_invalid: 'MuMu ADB 地址只接受本机 localhost:端口。',
+  xhs_device_required: '请先在设备列表中选择一个 MuMu 设备。',
+  xhs_device_offline: 'MuMu 设备离线或未授权，请启动模拟器并确认 adb 调试。',
+  xhs_app_not_installed: '选中的设备没有安装小红书官方 App。',
+  xhs_app_not_running: '请先把小红书切换到前台，并打开「已添加的表情」面板。',
+  xhs_version_unsupported: '当前小红书版本尚未适配，仍可尝试自动导入。',
+  xhs_orientation_unsupported: '无法读取模拟器方向，仍可尝试自动导入。',
+  xhs_aspect_unsupported: '无法读取模拟器比例，仍可尝试自动导入。',
+  xhs_display_unknown: '无法读取 MuMu 屏幕尺寸，请重新连接设备。',
+  xhs_page_mismatch: '当前页面不符合预期。请确认小红书停在「已添加的表情」面板，然后重试。',
+  xhs_plus_screenshot_invalid: '加号截图校验失败，请确认面板已完全加载。',
+  xhs_album_missing: '相册列表中找不到本批专用相册。',
+  xhs_image_ambiguous: '相册中有多张可选图片，无法确定唯一目标，任务已暂停。',
+  xhs_media_unconfirmed: '图片尚未被系统媒体库确认可见，任务已暂停。',
+  xhs_submission_unconfirmed: '已点击「添加」但无法确认是否成功，任务已暂停；请先在模拟器检查，不要直接重复提交。',
+  xhs_account_required: '无法绑定小红书设备，请重新检测 MuMu。',
+  xhs_automation_unavailable: '无法启动安卓 UI 自动化，请检查 uiautomator2/adb 连接。',
+  xhs_staging_invalid: '小红书导入暂存路径不安全或格式无效。',
+  xhs_staging_exists: '本次导入目录已存在，请重新开始。',
+  xhs_no_importable_files: '没有可导入的图片文件。',
+  xhs_manifest_invalid: '小红书导入清单无效。',
+  target_device_changed: '目标设备已变化，任务已停止。',
+  xhs_window_unavailable: '小红书设备连接暂时不可用，请重试。',
   qq_add_rejected: 'QQ 拒绝收藏这张图片', qq_add_unconfirmed: '收藏列表尚未确认写入，任务已暂停',
   qq_list_failed: '读取 QQ 收藏列表失败', qq_timeout: '等待 QQ 响应超时',
   qq_export_image_unavailable: '下载 QQ 收藏原图失败，可以重新导出重试。',
@@ -138,25 +229,101 @@ function message(text, error = false) {
   el('message').parentElement.dataset.tone = error ? 'error' : 'neutral';
 }
 
-function renderConnection(platform) {
-  const session = sessions[platform];
-  const app = directions[platform].short;
-  const label = connectionLabels[session.state] || '未连接';
-  const account = session.state === 'succeeded' ? session.account : '';
-  if (platform === 'qq') setText('qq-account', 'QQ ' + (account || label));
-  const button = el(`${platform}-connect`);
-  const state = el(`${platform}-session`);
-  setText(state.id, label);
-  state.dataset.state = session.state;
-  const name = `${app} ${label}${account ? ` · ${account}` : ''}`;
-  button.setAttribute('aria-label', name);
+function isAccountTransfer() {
+  return routes[route].source === target && Object.hasOwn(sessions, target);
+}
+
+function isExternal() {
+  return !Object.hasOwn(sessions, routes[route].source);
+}
+
+function targetLogin() {
+  const session = sessions[target];
+  return session?.state === 'succeeded' ? session.account : null;
+}
+
+function sourceAccount() {
+  return library.folders.find(item => item.path === folder)?.account;
+}
+
+function pendingImports() {
+  const scoped = isAccountTransfer() || ((isExternal() || ['telegram', 'xiaohongshu'].includes(target)) && folder);
+  return library.items.filter(item => !item.imported && !item.archive_only && (!scoped || item.folders.includes(folder)));
+}
+
+function renderTargetConnection() {
+  const button = el('target-connect');
+  const session = sessions[target];
+  button.hidden = !session;
+  el('telegram-target-settings').hidden = target !== 'telegram';
+  const xhs = el('xhs-target-settings');
+  xhs.hidden = target !== 'xiaohongshu';
+  xhs.disabled = busy;
+  if (target === 'xiaohongshu') {
+    const labels = {
+      checking: '正在检测 MuMu…',
+      ready: `小红书 · ${xhsState.version}`,
+      background: '请在 MuMu 中打开小红书',
+    };
+    setText(xhs.id, labels[xhsState.state] || '连接 MuMu');
+  }
+  if (!session) return;
+  const platform = platforms[target].name;
+  const state = el('target-session');
+  const source = isAccountTransfer() ? sourceAccount() : null;
+  const sameAccount = Boolean(source && session.state === 'succeeded' && session.account === source);
+  const status = sameAccount ? '待切换' : connectionLabels[session.state] || '未连接';
+  const account = session.state === 'succeeded' && session.account ? ` · ${session.account}` : '';
+  setText('target-platform', platform);
+  setText(state.id, status + account);
+  state.dataset.state = sameAccount ? 'awaiting_approval' : session.state;
+  button.disabled = busy || favoritesLoading || switchingSource;
+  const name = `导入 · ${platform} ${status}${account}`;
   button.title = session.code ? `${name}\n${describe(session.code)}` : name;
+  button.setAttribute('aria-label', name);
+}
+
+function renderXhsDevices(devices, serial) {
+  const select = el('xhs-device');
+  const previous = select.value;
+  select.replaceChildren(new Option('选择要导入的设备', ''));
+  for (const device of devices) {
+    const option = new Option(`${device.serial} · ${device.state}${device.model ? ` · ${device.model}` : ''}`, device.serial);
+    option.disabled = device.state !== 'device';
+    select.append(option);
+  }
+  select.value = serial || previous;
+  if (select.selectedOptions[0]?.disabled) select.value = '';
+  el('xhs-device-picker').hidden = devices.length === 0;
+}
+
+function renderSourceActions() {
+  const source = routes[route].source;
+  const platform = platforms[source];
+  const webSession = webSessions[source];
+  const session = webSession || sessions[source];
+  const ready = session?.state === (webSession ? 'ready' : 'succeeded') && Boolean(session?.account);
+  let label = '读取 Telegram 贴纸';
+  if (session) {
+    const app = source === 'qq' ? ' QQ ' : platform.name;
+    const exportLabel = platform.exportLabel || `读取${app}收藏`;
+    label = ready ? `${exportLabel} · ${session.account}` : `登录${app}账号`;
+    if (!ready && webSession?.state === 'waiting') label = `等待${app}登录…`;
+  }
+  setText('export', label);
+  el('export').classList.toggle('source-ready', ready);
+  const change = el('change-source-account');
+  change.hidden = !ready;
+  change.disabled = switchingSource || busy || loading || managing;
+  setText(change.id, source === 'qq' ? '切换 QQ 账号' : `切换${platform.name}账号`);
 }
 
 function updateConnection(platform, status) {
   const previous = sessions[platform];
   sessions[platform] = { state: status.state, code: status.code, account: status.account };
-  renderConnection(platform);
+  renderTargetConnection();
+  renderSourceActions();
+  if (!el('workspace').hidden && (isAccountTransfer() || isExternal()) && platform === target) updateControls();
   return platform === target && previous.account !== status.account;
 }
 
@@ -192,13 +359,21 @@ function invalidateNavigation() {
   ++navigation;
   ++previewGeneration;
   ++loginGeneration;
+  ++webLoginGeneration;
   loginIntent = null;
+  for (const session of Object.values(webSessions)) {
+    if (session.state === 'waiting') session.state = 'idle';
+  }
+  el('telegram-target-token').value = '';
 }
 
-function openDirection(platform, focus = el('folder-title')) {
+function openDirection(id, focus = el('folder-title')) {
   invalidateNavigation();
   clearFavoriteView();
+  const { source, target: platform } = routes[id];
+  route = id;
   target = platform;
+  if (platform === 'xiaohongshu') xhsState = {state: 'idle'};
   setFilter('all');
   library = emptyLibrary();
   folder = null;
@@ -208,14 +383,31 @@ function openDirection(platform, focus = el('folder-title')) {
   loadFailed = false;
   loading = true;
 
-  const direction = directions[platform];
-  const source = platform === 'wechat' ? 'qq' : 'wechat';
-  setText('route-source', directions[source].short);
-  setText('route-target', direction.short);
+  const accountTransfer = isAccountTransfer();
+  const external = isExternal();
+  const publishing = platform === 'telegram';
+  const emulator = platform === 'xiaohongshu';
+  const sourceName = platforms[source].short;
+  setText('route-source', sourceName);
+  setText('route-target', platforms[platform].short);
   el('route-source').dataset.platform = source;
   el('route-target').dataset.platform = platform;
-  el('direction-toggle').setAttribute('aria-label', `${directions[source].short} 到 ${direction.short}，切换导入方向`);
-  setText('export', direction.read);
+  const directionAction = accountTransfer || external || publishing || emulator ? '返回迁移方向' : '切换导入方向';
+  el('direction-toggle').title = directionAction;
+  el('direction-toggle').setAttribute('aria-label', `${sourceName} 到 ${platforms[platform].short}，${directionAction}`);
+  renderSourceActions();
+  el('add').hidden = accountTransfer || id === 'telegram-to-telegram';
+  el('manage-favorites').hidden = publishing || emulator || accountTransfer || external;
+  renderTargetConnection();
+  el('import-filter').hidden = publishing;
+  const selectLabel = publishing ? '全选当前文件夹表情' : '全选当前目录待导入表情';
+  el('select-folder').setAttribute('aria-label', selectLabel);
+  el('select-folder').title = selectLabel;
+  el('telegram-pack-url').hidden = true;
+  setText('register', publishing ? '用选中表情建包'
+    : emulator ? '导入选中到小红书' : '导入选中');
+  setText('register-all', publishing ? '用当前文件夹建包'
+    : emulator ? '导入当前文件夹' : '导入剩余');
   setFavoriteMode();
   showErrors([]);
   message('');
@@ -223,6 +415,8 @@ function openDirection(platform, focus = el('folder-title')) {
   renderGrid();
   showScreen('workspace', focus);
   void loadLibrary();
+  if (emulator) openXhsSetup();
+  else if (source === 'telegram') openSourceDialog(source);
 }
 
 function showQr(visible) {
@@ -248,7 +442,7 @@ function openAccount(platform, trigger) {
     return;
   }
   accountDialogPlatform = platform;
-  setText('account-dialog-title', directions[platform].target + '账号');
+  setText('account-dialog-title', platforms[platform].name + '账号');
   setText('account-dialog-status', session.account || connectionLabels[session.state]);
   el('account-dialog').showModal();
 }
@@ -256,7 +450,7 @@ function openAccount(platform, trigger) {
 async function signIn(platform, onSuccess, trigger, refresh = false) {
   const current = ++loginGeneration;
   loginIntent = { platform, onSuccess, trigger };
-  const app = directions[platform].target;
+  const app = platforms[platform].name;
 
   const loginTimeout = 5 * 60 * 1000;
   let deadline = Date.now() + loginTimeout;
@@ -329,7 +523,7 @@ async function signIn(platform, onSuccess, trigger, refresh = false) {
   }
 }
 
-async function loadLibrary() {
+async function loadLibrary({ openTelegramPack = false } = {}) {
   const current = navigation;
   const request = ++libraryRequest;
   loading = true;
@@ -339,11 +533,36 @@ async function loadLibrary() {
   try {
     const next = await api().library(target);
     if (current !== navigation || request !== libraryRequest) return;
-    library = next;
+    if (isAccountTransfer()) {
+      const folders = next.folders.filter(item => item.platform === target && item.account);
+      const accounts = new Map(folders.map(item => [item.path, item.account]));
+      const destination = targetLogin();
+      const stickers = [];
+      for (const item of next.items) {
+        const source = item.folders.find(path => accounts.has(path));
+        if (source) stickers.push({ ...item, imported: Boolean(
+          destination && destination !== accounts.get(source) && item.imported
+        ) });
+      }
+      library = { folders, items: stickers };
+    } else if (isExternal() && (target !== 'telegram' || routes[route].source === 'telegram')) {
+      const source = routes[route].source;
+      const scoped = source === 'telegram';
+      const folders = next.folders.filter(item => item.external && (!scoped || item.source === source));
+      const paths = new Set(folders.map(item => item.path));
+      library = { folders, items: next.items.filter(item => item.folders.some(path => paths.has(path))) };
+    } else {
+      library = next;
+    }
     previewCache.clear();
-    const available = new Set(library.items.filter(item => !item.imported).map(item => item.id));
+    const available = new Set(library.items.filter(item => !item.imported && !item.archive_only).map(item => item.id));
     for (const id of selection) {
       if (!available.has(id)) selection.delete(id);
+    }
+    if (openTelegramPack) {
+      const firstPack = library.folders.find(item => item.telegram_pack && item.count) ||
+        library.folders.find(item => item.telegram_pack);
+      if (firstPack) folder = firstPack.path;
     }
     if (folder && !library.folders.some(item => item.path === folder)) folder = null;
     renderFolders();
@@ -363,17 +582,35 @@ async function loadLibrary() {
 
 function updateControls() {
   const locked = busy || loading;
+  const accountTransfer = isAccountTransfer();
+  let canImport = true;
+  if (accountTransfer || (isExternal() && Object.hasOwn(sessions, target))) {
+    const source = sourceAccount();
+    const destination = source || isExternal() ? targetLogin() : null;
+    const onSource = Boolean(source && source === destination);
+    canImport = Boolean(destination && !onSource && (source || isExternal()));
+  }
+  if (target === 'xiaohongshu') {
+    canImport = xhsState.state === 'ready';
+  }
   setText('selection', selection.size ? `已选 ${selection.size} 张` : '');
-  el('register').disabled = locked || !selection.size;
-  el('register-all').disabled = locked || folder === null || !library.items.some(item => !item.imported);
-  el('select-folder').disabled = locked || !items.some(item => !item.imported);
+  el('register').disabled = locked || !canImport || !selection.size;
+  el('register-all').disabled = locked || !canImport || folder === null || !pendingImports().length;
+  el('select-folder').disabled = locked || !items.some(item => !item.imported && !item.archive_only);
   el('clear').disabled = !selection.size;
-  el('export').disabled = locked || favoritesLoading || managing;
+  el('export').disabled = locked || favoritesLoading || managing || switchingSource;
+  renderSourceActions();
+  updateXhsDialogControls();
+  const pack = library.folders.find(item => item.path === folder && item.telegram_pack);
+  el('save-telegram-pack').hidden = routes[route].source !== 'telegram' || !pack?.count;
+  el('save-telegram-pack').disabled = locked;
   el('manage-favorites').disabled = busy || favoritesLoading;
-  el('qq-account').disabled = busy || favoritesLoading;
+  renderTargetConnection();
   if (managing) renderFavoriteControls();
   for (const id of ['add', 'reload']) el(id).disabled = locked;
-  for (const id of ['home', 'direction-toggle', 'qq-connect', 'wechat-connect']) el(id).disabled = busy || favoritesLoading;
+  for (const id of ['home', 'direction-toggle', 'telegram-target-token', 'telegram-token-info']) {
+    el(id).disabled = busy || favoritesLoading;
+  }
 }
 
 function updateEmptyState() {
@@ -383,8 +620,12 @@ function updateEmptyState() {
     setText('empty-title', '正在读取表情库…');
   } else if (loadFailed) {
     setText('empty-title', '无法读取表情库');
-  } else if (folder === null) {
-    setText('empty-title', '可直接导出收藏，或从左侧选择文件夹。');
+  } else if (folder === null && webSessions[routes[route].source]) {
+    const source = routes[route].source;
+    const state = webSessions[source].state;
+    const app = platforms[source].name;
+    const title = state === 'ready' ? `尚未读取${app}收藏` : `登录${app}后读取收藏表情`;
+    setText('empty-title', state === 'waiting' ? `等待${app}登录…` : title);
   } else if (filter !== 'all') {
     setText('empty-title', filter === 'imported' ? '暂无已导入表情' : '暂无待导入表情');
   } else {
@@ -393,7 +634,7 @@ function updateEmptyState() {
 }
 
 function renderFolders() {
-  const folders = [{ path: '', name: '全部表情' }, ...library.folders];
+  const folders = isAccountTransfer() ? library.folders : [{ path: '', name: '全部表情' }, ...library.folders];
   folderButtons.clear();
   const buttons = folders.map(item => {
     const button = document.createElement('button');
@@ -407,13 +648,14 @@ function renderFolders() {
     icon.className = 'folder-icon';
     icon.setAttribute('aria-hidden', 'true');
     name.className = 'ellipsis';
-    name.textContent = item.name;
+    name.textContent = item.pack_total == null ? item.name : `${item.name}（${item.count}/${item.pack_total}）`;
     button.append(icon, name);
     folderButtons.set(item.path, button);
     button.addEventListener('click', () => {
       if (managing && !leaveDraft()) return;
       clearFavoriteView();
       if (folder === item.path) { renderGrid(); return; }
+      if (isAccountTransfer() || isExternal()) selection.clear();
       folderButtons.get(folder)?.setAttribute('aria-current', 'false');
       folder = item.path;
       page = 0;
@@ -433,10 +675,13 @@ function updateSelection() {
 }
 
 function createCard(item) {
-  const button = document.createElement(item.imported ? 'div' : 'button');
+  const button = document.createElement(item.imported || item.archive_only ? 'div' : 'button');
   const preview = document.createElement('span');
   const mark = document.createElement('span');
-  const label = item.imported ? `${item.name} · 已导入` : item.name;
+  const archiveLabel = item.preview_only ? '仅预览' :
+    item.name.endsWith('.tgs') ? 'TGS 动画' : 'WebM 视频';
+  const label = item.archive_only ? `${item.name} · ${item.preview_only ? archiveLabel : '随贴纸包保存为 ZIP'}` :
+    item.imported ? `${item.name} · 已导入` : item.name;
   button.className = 'card';
   button.title = label;
   button.setAttribute('aria-label', label);
@@ -446,6 +691,15 @@ function createCard(item) {
   mark.textContent = '✓';
   mark.setAttribute('aria-hidden', 'true');
   button.append(preview, mark);
+  if (item.archive_only) {
+    button.setAttribute('role', 'img');
+    const badge = document.createElement('span');
+    badge.className = 'preview-badge';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.textContent = archiveLabel;
+    button.append(badge);
+    return { id: item.id, button, preview };
+  }
   if (item.imported) {
     button.classList.add('imported');
     button.setAttribute('role', 'img');
@@ -467,8 +721,10 @@ function renderGrid() {
   const activeFolder = library.folders.find(item => item.path === folder);
   const folderItems = folder === null ? [] :
     activeFolder ? library.items.filter(item => item.folders.includes(folder)) : library.items;
-  items = folderItems.filter(item => filter === 'all' || Boolean(item.imported) === (filter === 'imported'));
-  const folderTitle = activeFolder?.name || (folder === null ? '选择文件夹' : '全部表情');
+  items = folderItems.filter(item => filter === 'all' || (!item.archive_only && Boolean(item.imported) === (filter === 'imported')));
+  const folderTitle = activeFolder?.pack_total != null
+    ? `${activeFolder.name}（已缓存 ${activeFolder.count}/${activeFolder.pack_total}）`
+    : activeFolder?.name || (folder === null ? '选择文件夹' : '全部表情');
   setText('folder-title', folderTitle);
   el('folder-title').title = folderTitle;
   const pages = Math.max(1, Math.ceil(items.length / pageSize));
@@ -542,37 +798,75 @@ function refreshLibrary() {
   return loadLibrary();
 }
 
-async function run(kind, ids) {
+async function run(kind, input, preparedStart = null) {
   if (busy) return;
+  const current = navigation;
+  const readingTelegram = kind === 'external' && input?.[1] === 'desktop_packs';
+  let unlockError;
+  const registerArgs = [input, target];
+  if (kind === 'register' && isAccountTransfer()) {
+    const source = sourceAccount();
+    const destination = targetLogin();
+    if (!source || !destination || source === destination) return;
+    registerArgs.push(source, destination);
+  } else if (kind === 'register' && isExternal()) {
+    const destination = targetLogin();
+    if (!destination) return;
+    registerArgs.push(null, destination);
+  }
   busy = true;
   updateControls();
   showErrors([]);
+  el('telegram-pack-url').hidden = true;
   el('stop').hidden = false;
   el('stop').disabled = false;
   const progress = el('progress');
   progress.hidden = false;
   progress.removeAttribute('value');
-  message({
+  message(readingTelegram ? '正在读取 Telegram 贴纸… 如需本地锁定密码，将在此窗口询问。' : ({
     register: '正在添加到收藏…',
     favorites: '正在应用收藏修改…',
-  }[kind] || '正在导出原图…');
+    external: '正在读取来源图片…',
+    save_telegram_pack: '正在保存 Telegram 表情包…',
+    xhs_import: '正在推送到 MuMu 小红书…',
+  }[kind] || '正在导出原图…'));
   try {
-    let start;
-    if (kind === 'export') start = await api().export_qq();
-    else if (kind === 'favorites') start = await api().apply_favorite_changes(target, savedFavorites.revision, favoriteDraft.map(item => item.id));
-    else if (kind === 'export_wechat') start = await api().export_wechat();
-    else start = await api().register(ids, target);
-    if (!start.ok) throw new Error(describe(start.error));
+    let start = preparedStart ? await preparedStart : null;
+    if (!start && kind === 'export') start = await api().export_qq();
+    else if (!start && kind === 'favorites') start = await api().apply_favorite_changes(target, savedFavorites.revision, favoriteDraft.map(item => item.id));
+    else if (!start && kind === 'export_wechat') start = await api().export_wechat();
+    else if (!start && kind === 'external') start = await api().import_external(...input);
+    else if (!start && kind === 'telegram_pack') start = await api().create_telegram_pack(...input);
+    else if (!start && kind === 'save_telegram_pack') start = await api().save_telegram_pack(input);
+    else if (!start && kind === 'xhs_import') start = await api().import_xhs(input);
+    else if (!start) start = await api().register(...registerArgs);
+    if (start.cancelled) { message(''); return; }
+    if (!start.ok) {
+      if (start.error === 'douyin_login_required') webSessions.douyin = {state: 'idle'};
+      throw new Error(describe(start.error));
+    }
     while (true) {
       const task = await api().task();
       if (!task.running) {
-        await finishTask(kind, task);
+        const error = task.result?.error;
+        if (readingTelegram && ['telegram_local_password_required', 'telegram_local_password_retry'].includes(error)) {
+          if (el('stop').disabled) message('已停止');
+          else unlockError = error;
+        } else {
+          await finishTask(kind, task);
+        }
         break;
       }
       if (task.total) {
         progress.max = task.total;
         progress.value = task.processed;
-        message((kind === 'register' ? '已确认 ' + task.done : '已处理 ' + task.processed) + ' / ' + task.total + ' 张');
+        if (kind === 'telegram_pack' && task.processed === task.total) {
+          message(`已准备 ${task.done} 张 · 正在向 Telegram 提交或确认…`);
+        } else {
+          message((['register', 'xhs_import'].includes(kind) ? '已确认 ' + task.done : '已处理 ' + task.processed) + ' / ' + task.total + ' 张');
+        }
+      } else if (kind === 'external' && task.processed) {
+        message(`已读取 ${task.done} 张图片`);
       }
       await wait(450);
     }
@@ -585,10 +879,51 @@ async function run(kind, ids) {
     updateControls();
     void drainFavoritePreviews();
   }
+  if (unlockError && current === navigation && !el('workspace').hidden) {
+    openTelegramUnlock(unlockError === 'telegram_local_password_retry');
+  }
 }
 
 async function finishTask(kind, task) {
   const result = task.result;
+  if (kind === 'xhs_import') {
+    const done = result.done ?? task.done ?? 0;
+    const total = result.total ?? task.total ?? 0;
+    if (result.ok) {
+      message(`已确认导入 ${done} / ${total} 张。${result.animation_note || ''}`);
+    } else if (result.status === 'cancelled') {
+      message(`已停止 · 已确认 ${done} / ${total} 张`);
+    } else {
+      const pending = Array.isArray(result.pending) && result.pending.length
+        ? ` · 待核对 ${result.pending.join('、')}` : '';
+      message(`${describe(result.error || result.status)} · 已确认 ${done} / ${total} 张${pending}`, true);
+    }
+    showErrors(result.failed || []);
+    if (['xhs_device_offline', 'xhs_app_not_running', 'target_device_changed'].includes(result.error)) {
+      xhsState = {state: 'idle'};
+    }
+    return;
+  }
+  if (kind === 'telegram_pack') {
+    showErrors(result.failed || []);
+    if (!result.ok) {
+      message(result.status === 'cancelled' ? '已停止' : describe(result.error || result.status), result.status !== 'cancelled');
+      return;
+    }
+    const link = el('telegram-pack-url');
+    link.value = result.url;
+    link.hidden = false;
+    const skipped = result.failed.length ? ` · 跳过 ${result.failed.length} 张` : '';
+    const duplicates = result.duplicates ? ` · 合并 ${result.duplicates} 张重复表情` : '';
+    message(`表情包已创建 · ${result.done} 张${skipped}${duplicates} · 复制链接到 Telegram 添加`);
+    return;
+  }
+  if (kind === 'save_telegram_pack') {
+    if (result.ok) message(`已保存 ${result.done} 张 · ${result.path}`);
+    else if (result.status === 'cancelled') message('已停止');
+    else message(describe(result.error || result.status), true);
+    return;
+  }
   if (kind === 'favorites') {
     if (!result.ok) {
       await loadFavorites(target);
@@ -623,7 +958,36 @@ async function finishTask(kind, task) {
     showErrors(failures);
     return;
   }
+  if (kind === 'external') {
+    if (result.error) {
+      const details = [];
+      if (result.client === 'sdk') details.push('设备端自动化');
+      if (Number.isInteger(result.http_status)) details.push(`HTTP ${result.http_status}`);
+      throw new Error([describe(result.error), ...details].join(' · '));
+    }
+    const failures = Array.isArray(result.failed) ? result.failed : [];
+    if (result.folder) {
+      if (folder !== result.folder) selection.clear();
+      folder = result.folder;
+      page = 0;
+      setFilter('all');
+      await loadLibrary({ openTelegramPack: result.pack_count != null });
+    }
+    const previewSummary = result.previews_only ? ` · 仅预览 ${result.previews_only} 张` : '';
+    const summary = result.pack_count != null
+      ? `已读取 ${result.pack_count} 个贴纸包 · 已缓存原件 ${result.added + result.reused}/${result.total} 张${previewSummary} · 缺失原件 ${result.missing} · 不支持 ${result.unsupported} · 校验失败 ${result.invalid}`
+      : result.ok
+        ? `已添加 ${result.added ?? 0} 张，复用 ${result.reused ?? 0} 张，失败 ${failures.length} 项`
+        : '这次未添加图片';
+    message((result.cancelled ? '已停止 · ' : '') + summary, loadFailed || failures.length > 0);
+    showErrors(failures);
+    return;
+  }
   if (result.folder) {
+    if (isAccountTransfer() && !result.account) {
+      throw new Error('暂时无法识别来源账号，请重新登录后导出。');
+    }
+    if (isAccountTransfer() && folder !== result.folder) selection.clear();
     folder = result.folder;
     page = 0;
   }
@@ -823,7 +1187,7 @@ function renderFavorites(focusId) {
   favoriteObserver.disconnect();
   el('favorites-context-delete').hidden = true;
   const platform = favoritesPlatform;
-  const app = directions[platform].target;
+  const app = platforms[platform].name;
   setText('folder-title', `${app}收藏管理`);
   setText('favorites-apply', `应用修改到 ${app}`);
   const tiles = favoriteDraft.map((item, index) => {
@@ -944,7 +1308,7 @@ el('manage-favorites').addEventListener('click', event => {
 el('favorites-apply').addEventListener('click', () => {
   if (!managing || !favoritesDirty()) return;
   const removed = savedFavorites.items.length - favoriteDraft.length;
-  if (removed && !window.confirm(`应用修改并从当前${directions[target].target}账号删除 ${removed} 张收藏表情？`)) return;
+  if (removed && !window.confirm(`应用修改并从当前${platforms[target].name}账号删除 ${removed} 张收藏表情？`)) return;
   void run('favorites');
 });
 el('favorites-delete').addEventListener('click', removeSelectedFavorites);
@@ -972,7 +1336,7 @@ el('favorites-move').addEventListener('click', () => {
 el('favorites-position').addEventListener('keydown', event => {
   if (event.key === 'Enter') el('favorites-move').click();
 });
-el('qq-account').addEventListener('click', event => openAccount('qq', event.currentTarget));
+el('target-connect').addEventListener('click', event => openAccount(target, event.currentTarget));
 el('logout').addEventListener('click', async event => {
   const platform = accountDialogPlatform;
   const button = event.currentTarget;
@@ -985,11 +1349,11 @@ el('logout').addEventListener('click', async event => {
     updateConnection(platform, { state: 'idle' });
     if (platform === target) {
       clearFavoriteView();
-      selection.clear();
+      if (!isAccountTransfer() && !isExternal()) selection.clear();
       await loadLibrary();
     }
     el('account-dialog').close();
-    message('已退出' + directions[platform].target + '登录。');
+    message('已退出' + platforms[platform].name + '登录。');
   } catch (error) {
     setText('account-dialog-status', describe(error.message));
   } finally {
@@ -997,11 +1361,155 @@ el('logout').addEventListener('click', async event => {
   }
 });
 
-el('wechat').addEventListener('click', () => openDirection('wechat'));
-el('to-qq').addEventListener('click', () => openDirection('qq'));
-for (const platform of Object.keys(sessions)) {
-  el(`${platform}-connect`).addEventListener('click', event => openAccount(platform, event.currentTarget));
+function renderRouteMap() {
+  const nodes = {
+    douyin: [245, 74], xiaohongshu: [575, 74],
+    qq: [122, 239], wechat: [698, 239], telegram: [410, 389],
+  };
+  const diagram = el('route-diagram');
+  const lines = diagram.querySelector('.route-lines');
+  const { width, height } = lines.viewBox.baseVal;
+  const arrows = el('route-arrows');
+  const svg = (tag, attrs) => {
+    const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [name, value] of Object.entries(attrs)) element.setAttribute(name, value);
+    return element;
+  };
+  const place = (element, [x, y]) => {
+    element.style.left = `${100 * x / width}%`;
+    element.style.top = `${100 * y / height}%`;
+  };
+  for (const [platform, nodeValue] of Object.entries(nodes)) {
+    const point = nodeValue;
+    const node = document.createElement('div');
+    node.className = 'route-node';
+    node.dataset.platform = platform;
+    place(node, point);
+    const icon = document.createElement('span');
+    icon.className = 'route-node-icon';
+    const mark = svg('svg', { 'aria-hidden': 'true' });
+    mark.append(svg('use', { href: `#icon-${platform}` }));
+    icon.append(mark);
+    const label = document.createElement('small');
+    label.textContent = platforms[platform].name;
+    if (routes[`${platform}-to-${platform}`]) {
+      const launch = document.createElement('button');
+      launch.id = `${platform}-node`;
+      launch.type = 'button';
+      launch.className = 'platform-node-hit';
+      launch.disabled = true;
+      launch.setAttribute('aria-label', `${platforms[platform].name}账号互传`);
+      const action = document.createElement('span');
+      action.className = 'platform-node-action';
+      action.textContent = '账号互传';
+      label.append(action);
+      launch.append(icon, label);
+      launch.addEventListener('click', () => openDirection(`${platform}-to-${platform}`));
+      node.append(launch);
+    } else {
+      node.append(icon, label);
+    }
+    el('route-nodes').append(node);
+  }
+
+  const routeByPair = new Map(Object.entries(routes).map(([id, { source, target }]) => [`${source}/${target}`, id]));
+  const traces = new Map();
+  const hits = [];
+  const unavailable = svg('g', { class: 'route-unavailable' });
+  for (const [source, start] of Object.entries(nodes)) {
+    for (const [target, end] of Object.entries(nodes)) {
+      if (source === target) continue;
+      const pair = `${source}/${target}`;
+      const id = routeByPair.get(pair);
+      const dx = end[0] - start[0];
+      const dy = end[1] - start[1];
+      const distance = Math.hypot(dx, dy);
+      const ux = dx / distance;
+      const uy = dy / distance;
+      const reverseId = routeByPair.get(`${target}/${source}`);
+      const separation = id && reverseId ? -2.4 : -8;
+      const perpendicular = [uy * separation, -ux * separation];
+      const inset = 25;
+      const x1 = start[0] + ux * inset + perpendicular[0];
+      const y1 = start[1] + uy * inset + perpendicular[1];
+      const x2 = end[0] - ux * inset + perpendicular[0];
+      const y2 = end[1] - uy * inset + perpendicular[1];
+      const segment = `M ${x1} ${y1} L ${x2} ${y2}`;
+      const full = `M ${start[0] + perpendicular[0]} ${start[1] + perpendicular[1]} L ${end[0] + perpendicular[0]} ${end[1] + perpendicular[1]}`;
+      const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+      const midpoint = .44;
+      const arrowPoint = [start[0] + dx * midpoint + perpendicular[0], start[1] + dy * midpoint + perpendicular[1]];
+      if (!id) {
+        unavailable.append(
+          svg('path', { d: segment, class: 'route-stroke unavailable', 'data-direction': pair }),
+          svg('path', {
+            d: 'M -3 -4 L 3 0 L -3 4', class: 'route-muted-arrow',
+            transform: `translate(${arrowPoint.join(' ')}) rotate(${angle})`,
+          }),
+        );
+        continue;
+      }
+      traces.set(id, { segment, full });
+      lines.append(svg('path', { d: segment, class: 'route-stroke' }));
+      hits.push(svg('path', { d: segment, class: 'route-hit', 'data-route': id }));
+      const button = document.createElement('button');
+      button.id = id;
+      button.type = 'button';
+      button.disabled = true;
+      button.className = 'route-arrow';
+      button.dataset.route = id;
+      button.setAttribute('aria-label', `${platforms[source].name} 到 ${platforms[target].name}`);
+      button.style.setProperty('--angle', `${angle}deg`);
+      place(button, arrowPoint);
+      const arrow = svg('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' });
+      arrow.append(svg('path', { d: 'M 5 8 H 11 M 8 5 L 11 8 L 8 11' }));
+      button.append(arrow);
+      button.addEventListener('click', () => openDirection(id));
+      arrows.append(button);
+    }
+  }
+  const guide = svg('path', { class: 'route-guide' });
+  const trace = svg('path', { class: 'route-trace' });
+  lines.prepend(unavailable, guide);
+  lines.append(trace, ...hits);
+  let hovered;
+  let focused;
+  function previewRoute() {
+    const id = hovered || focused;
+    const pair = routes[id];
+    diagram.querySelectorAll('[data-highlight]').forEach(node => node.removeAttribute('data-highlight'));
+    const preview = el('route-preview');
+    if (!pair) {
+      guide.removeAttribute('d');
+      trace.removeAttribute('d');
+      preview.textContent = '';
+      return;
+    }
+    const { full, segment } = traces.get(id);
+    guide.setAttribute('d', full);
+    trace.setAttribute('d', segment);
+    el(id).setAttribute('data-highlight', '');
+    for (const platform of [pair.source, pair.target]) {
+      diagram.querySelector(`.route-node[data-platform="${platform}"]`)?.setAttribute('data-highlight', '');
+    }
+    preview.textContent = `${platforms[pair.source].name} → ${platforms[pair.target].name}`;
+  }
+  diagram.addEventListener('pointermove', event => {
+    const id = event.target.closest('[data-route]')?.dataset.route;
+    if (hovered === id) return;
+    hovered = id;
+    previewRoute();
+  });
+  diagram.addEventListener('pointerleave', () => { hovered = undefined; previewRoute(); });
+  diagram.addEventListener('focusin', event => { focused = event.target.dataset.route; previewRoute(); });
+  diagram.addEventListener('focusout', () => { focused = undefined; previewRoute(); });
+  lines.addEventListener('click', event => {
+    const id = event.target.closest('[data-route]')?.dataset.route;
+    if (id) el(id)?.click();
+  });
 }
+
+renderRouteMap();
 el('retry').addEventListener('click', () => {
   if (loginIntent) signIn(loginIntent.platform, loginIntent.onSuccess, loginIntent.trigger, !loginIntent.finished);
 });
@@ -1010,26 +1518,350 @@ el('home').addEventListener('click', () => {
   if (managing && !leaveDraft()) return;
   clearFavoriteView();
   invalidateNavigation();
-  showScreen('welcome', el(target === 'wechat' ? 'wechat' : 'to-qq'));
+  showScreen('welcome', el(route) || el(`${routes[route].source}-node`));
 });
 el('direction-toggle').addEventListener('click', event => {
-  if (!managing || leaveDraft()) openDirection(target === 'wechat' ? 'qq' : 'wechat', event.currentTarget);
+  if (isAccountTransfer() || isExternal() || ['telegram', 'xiaohongshu'].includes(target)) el('home').click();
+  else if (!managing || leaveDraft()) openDirection(target === 'wechat' ? 'to-qq' : 'wechat', event.currentTarget);
 });
 el('add').addEventListener('click', pick);
 el('reload').addEventListener('click', () => {
   if (!managing) void refreshLibrary();
   else if (!busy && leaveDraft()) void loadFavorites(target);
 });
+function openSourceDialog(preset) {
+  const source = el('external-source');
+  for (const option of source.options) {
+    if (option.value === 'qq' || option.value === 'wechat') option.hidden = target !== 'telegram';
+  }
+  source.hidden = el('external-source-label').hidden = Boolean(preset);
+  source.value = preset || 'local';
+  setText('source-dialog-title', preset ? el('export').textContent : '添加表情来源');
+  updateSourceDialog();
+  el('source-dialog').showModal();
+}
 el('export').addEventListener('click', event => {
-  const source = target === 'wechat' ? 'qq' : 'wechat';
-  signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), event.currentTarget);
+  const source = routes[route].source;
+  const web = webSources[source];
+  if (web) {
+    if (webSessions[source].state === 'ready') void run('external', null, api()[web.read]());
+    else void connectWebSource(source);
+    return;
+  }
+  if (source === 'telegram') {
+    openSourceDialog(source);
+  } else if (sessions[source].state === 'succeeded' && sessions[source].account) {
+    void run(source === 'qq' ? 'export' : 'export_wechat');
+  } else {
+    void signIn(source, null, event.currentTarget);
+  }
+});
+el('change-source-account').addEventListener('click', async () => {
+  if (switchingSource || busy || managing) return;
+  const source = routes[route].source;
+  if (webSources[source]) {
+    await connectWebSource(source, true);
+    return;
+  }
+  const current = navigation;
+  switchingSource = true;
+  ++loginGeneration;
+  updateControls();
+  try {
+    const result = await api().logout(source);
+    if (!result.ok) throw new Error(result.error);
+    ++loginGeneration;
+    updateConnection(source, {state: 'idle'});
+    if (current === navigation) void signIn(source, null, el('export'));
+  } catch (error) {
+    if (current === navigation) message(describe(error.message), true);
+  } finally {
+    switchingSource = false;
+    updateControls();
+  }
+});
+async function connectWebSource(source, switchAccount = false) {
+  const config = webSources[source];
+  const generation = ++webLoginGeneration;
+  webSessions[source] = {state: 'waiting'};
+  switchingSource = true;
+  updateControls();
+  updateEmptyState();
+  message('');
+  try {
+    const result = await api()[config.open](switchAccount);
+    if (!result.ok) throw new Error(result.error);
+  } catch (error) {
+    if (generation === webLoginGeneration) {
+      webSessions[source] = {state: 'idle'};
+      message(describe(error.message), true);
+    }
+    return;
+  } finally {
+    switchingSource = false;
+    updateControls();
+  }
+  while (generation === webLoginGeneration) {
+    try {
+      const status = await api()[config.status]();
+      if (generation !== webLoginGeneration) return;
+      if (status.state === 'ready' || status.state === 'idle') {
+        webSessions[source] = status;
+        renderSourceActions();
+        updateEmptyState();
+        return;
+      }
+    } catch {
+      if (generation !== webLoginGeneration) return;
+    }
+    await wait(900);
+  }
+}
+el('save-telegram-pack').addEventListener('click', () => void run('save_telegram_pack', folder));
+function updateSourceDialog() {
+  const source = el('external-source').value;
+  const account = source === 'qq' || source === 'wechat';
+  el('source-telegram-fields').hidden = source !== 'telegram';
+  el('export-source-account').hidden = !account;
+  el('source-local-actions').hidden = account || source === 'telegram';
+}
+el('external-source').addEventListener('change', updateSourceDialog);
+for (const [id, mode] of [['read-source-files', 'files'], ['read-source-folder', 'folder']]) {
+  el(id).addEventListener('click', () => {
+    const source = el('external-source').value;
+    el('source-dialog').close();
+    void run('external', [source, mode, '']);
+  });
+}
+el('export-source-account').addEventListener('click', () => {
+  const source = el('external-source').value;
+  el('source-dialog').close();
+  void signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), el('export'));
+});
+el('read-source-pack').addEventListener('click', () => {
+  el('source-dialog').close();
+  void run('external', ['telegram', 'desktop_packs', '']);
+});
+
+const telegramUnlock = el('telegram-unlock-dialog');
+const telegramPasscode = el('telegram-source-token');
+function openTelegramUnlock(retry) {
+  telegramUnlock.returnValue = '';
+  telegramPasscode.value = '';
+  el('telegram-unlock-error').hidden = !retry;
+  message('等待输入 Telegram Desktop 本地锁定密码');
+  telegramUnlock.showModal();
+}
+el('telegram-unlock-cancel').addEventListener('click', () => telegramUnlock.close());
+telegramUnlock.addEventListener('close', () => {
+  if (telegramUnlock.open || telegramUnlock.returnValue === 'continue') return;
+  telegramPasscode.value = '';
+  message('');
+  el('export').focus();
+});
+el('telegram-unlock-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const passcode = telegramPasscode.value;
+  telegramPasscode.value = '';
+  telegramUnlock.close('continue');
+  void run('external', ['telegram', 'desktop_packs', passcode]);
+});
+
+const telegramToken = el('telegram-target-token');
+el('telegram-token-info').addEventListener('click', () => el('telegram-token-dialog').showModal());
+
+let telegramSelection = [];
+function openTelegramDialog(ids) {
+  if (!ids.length || ids.length > 50) {
+    message(describe('telegram_selection_limit'), true);
+    return;
+  }
+  if (!telegramToken.value.trim()) {
+    message('请先填写 Bot Token。', true);
+    telegramToken.focus();
+    return;
+  }
+  telegramSelection = ids;
+  setText('telegram-selection', `已选 ${ids.length} 张。仅提交静态贴纸。`);
+  message('');
+  el('telegram-dialog').showModal();
+}
+el('telegram-create-cancel').addEventListener('click', () => el('telegram-dialog').close());
+el('telegram-create-form').addEventListener('submit', event => {
+  event.preventDefault();
+  el('telegram-dialog').close();
+  void run('telegram_pack', [telegramSelection, telegramToken.value.trim(), el('telegram-owner').value, el('telegram-title').value]);
+});
+el('telegram-pack-url').addEventListener('click', event => event.currentTarget.select());
+el('telegram-pack-url').addEventListener('focus', event => event.currentTarget.select());
+const xhsDialog = el('xhs-device-dialog');
+const xhsManualDialog = el('xhs-manual-dialog');
+
+function describeXhsDeviceStatus(status) {
+  if (!status.ok) return describe(status.error);
+  if (status.selected?.serial) return '请在 MuMu 中打开并登录小红书，然后重新检测。';
+  const online = (status.devices || []).filter(device => device.state === 'device');
+  if (online.length > 1) return `检测到 ${online.length} 台在线设备。请点「手动导入」选择 MuMu。`;
+  if (status.adb) return '已找到 ADB，但没有在线设备。请启动 MuMu 后再查找，或填写 MuMu ADB 地址。';
+  if (status.error === 'xhs_adb_not_found') return '自动查找不到 ADB。请点「手动导入」填写 MuMu 的 adb.exe 路径。';
+  return describe(status.error);
+}
+
+function updateXhsDialogControls() {
+  const locked = busy || Boolean(xhsRequest);
+  for (const id of ['xhs-discover', 'xhs-open-manual', 'xhs-back-to-setup', 'xhs-adb-path', 'xhs-endpoint', 'xhs-device']) {
+    el(id).disabled = locked;
+  }
+  el('xhs-find-devices').disabled = locked || !el('xhs-adb-path').value.trim();
+  el('xhs-select-device').disabled = locked || !el('xhs-adb-path').value.trim() || !el('xhs-device').value;
+}
+
+function openXhsSetup(reset = true) {
+  if (reset) {
+    xhsDetectionAttempted = false;
+    setText('xhs-device-status', '');
+    setText('xhs-discover', '检测 MuMu');
+    el('xhs-open-manual').hidden = true;
+    el('xhs-device-status').classList.remove('error');
+  }
+  xhsDialog.showModal();
+}
+
+function refreshXhsStatus(dialog, feedback, fetchStatus, listOnly = false) {
+  if (xhsRequest) return;
+  const current = navigation;
+  const statusId = dialog === xhsDialog ? 'xhs-device-status' : 'xhs-manual-status';
+  xhsState = {state: 'checking'};
+  setText(statusId, feedback);
+  el(statusId).classList.remove('error');
+  xhsRequest = Promise.resolve().then(fetchStatus).catch(error => ({
+    ok: false, error: error.message || 'xhs_window_unavailable',
+  })).then(status => {
+    if (current !== navigation) return;
+    const selected = !listOnly && status.ok ? status.selected : null;
+    const ready = selected?.serial && selected.version && selected.foreground_package === 'com.xingin.xhs';
+    xhsState = ready ? {...selected, state: 'ready'} : {state: selected ? 'background' : 'idle'};
+    if (status.config) {
+      el('xhs-adb-path').value = status.config.adb_path || '';
+      el('xhs-endpoint').value = status.config.endpoint || '';
+    }
+    if (dialog === xhsDialog || status.devices || listOnly) {
+      renderXhsDevices(status.devices || [], selected?.serial);
+    }
+    if (ready) {
+      if (dialog.open) {
+        dialog.close();
+        message('MuMu 已连接。导入前，请在小红书聊天中打开「已添加的表情」面板。');
+        if (routes[route].source === 'telegram' && folder === null) openSourceDialog('telegram');
+      }
+      return;
+    }
+    if (listOnly && status.ok) {
+      const online = status.devices.filter(device => device.state === 'device');
+      setText(statusId, online.length ? '请选择要连接的设备。' : '未检测到设备。请确认 MuMu 已启动，并检查 adb.exe 路径；ADB 地址不知道时可留空。');
+    } else {
+      el(statusId).classList.add('error');
+      setText(statusId, describeXhsDeviceStatus(status));
+    }
+    if (dialog === xhsDialog) {
+      setText('xhs-discover', '重新检测');
+      el('xhs-open-manual').hidden = false;
+    }
+  }).finally(() => {
+    xhsRequest = null;
+    updateControls();
+  });
+  updateControls();
+}
+
+el('xhs-target-settings').addEventListener('click', () => openXhsSetup());
+const xhsHelpDialog = el('xhs-help-dialog');
+document.querySelectorAll('[data-help-title]').forEach(button => {
+  button.addEventListener('click', () => {
+    setText('xhs-help-title', button.dataset.helpTitle);
+    setText('xhs-help-text', button.dataset.help);
+    xhsHelpDialog.showModal();
+  });
+});
+el('xhs-discover').addEventListener('click', () => {
+  const retry = xhsDetectionAttempted;
+  xhsDetectionAttempted = true;
+  refreshXhsStatus(xhsDialog, '正在检测 MuMu…', async () => {
+    if (retry) {
+      const result = await api().xhs_discover_devices(el('xhs-adb-path').value.trim(), el('xhs-endpoint').value.trim());
+      if (!result.ok) return result;
+    }
+    return api().xhs_device_status();
+  });
+});
+el('xhs-open-manual').addEventListener('click', () => {
+  xhsDialog.close();
+  el('xhs-adb-path').value = '';
+  setText('xhs-manual-status', '');
+  renderXhsDevices([], '');
+  xhsManualDialog.showModal();
+  el('xhs-adb-path').focus();
+});
+el('xhs-back-to-setup').addEventListener('click', () => {
+  xhsManualDialog.close();
+  openXhsSetup(false);
+});
+el('xhs-find-devices').addEventListener('click', () => {
+  const adb = el('xhs-adb-path').value.trim();
+  if (!adb) {
+    setText('xhs-manual-status', '请先填写 MuMu 的 adb.exe 完整路径。');
+    el('xhs-manual-status').classList.add('error');
+    el('xhs-adb-path').focus();
+    return;
+  }
+  const endpoint = el('xhs-endpoint').value.trim();
+  refreshXhsStatus(xhsManualDialog, '正在使用指定的 adb.exe 查找设备…', () => api().xhs_discover_devices(adb, endpoint), true);
+});
+el('xhs-adb-path').addEventListener('input', () => {
+  if (el('xhs-adb-path').value.trim()) {
+    el('xhs-manual-status').classList.remove('error');
+    if (el('xhs-manual-status').textContent.startsWith('请先填写')) {
+      setText('xhs-manual-status', '');
+    }
+  }
+  updateXhsDialogControls();
+});
+el('xhs-device').addEventListener('change', updateXhsDialogControls);
+el('xhs-select-device').addEventListener('click', () => {
+  const serial = el('xhs-device').value;
+  const adb = el('xhs-adb-path').value.trim();
+  if (!adb) {
+    setText('xhs-manual-status', '请先填写 MuMu 的 adb.exe 完整路径。');
+    el('xhs-manual-status').classList.add('error');
+    el('xhs-adb-path').focus();
+    return;
+  }
+  const endpoint = el('xhs-endpoint').value.trim();
+  refreshXhsStatus(xhsManualDialog, '正在连接设备…', () => api().xhs_select_device(serial, adb, endpoint));
 });
 el('register').addEventListener('click', () => {
-  if (selection.size) void run('register', [...selection]);
+  if (!selection.size) return;
+  if (target === 'xiaohongshu') void run('xhs_import', [...selection]);
+  else if (target === 'telegram') openTelegramDialog([...selection]);
+  else if (routes[route].source === 'telegram') {
+    void run('register', library.items.filter(item => selection.has(item.id)).map(item => item.id));
+  } else void run('register', [...selection]);
 });
 el('register-all').addEventListener('click', () => {
-  const pending = library.items.filter(item => !item.imported).map(item => item.id);
-  if (pending.length && window.confirm(`将库中待导入的 ${pending.length} 张表情导入${directions[target].target}？`)) {
+  const pending = pendingImports().map(item => item.id);
+  if (target === 'xiaohongshu') {
+    if (pending.length) void run('xhs_import', pending);
+    return;
+  }
+  if (target === 'telegram') {
+    if (pending.length) openTelegramDialog(pending);
+    return;
+  }
+  const accountTransfer = isAccountTransfer();
+  const scope = accountTransfer ? '来源账号中' : isExternal() && folder ? '当前来源中' : '库中';
+  const app = platforms[target].name;
+  const destination = accountTransfer || isExternal() ? `${app}账号 ${targetLogin()}` : app;
+  if (pending.length && window.confirm(`将${scope}待导入的 ${pending.length} 张表情导入${destination}？`)) {
     void run('register', pending);
   }
 });
@@ -1047,7 +1879,7 @@ el('prev').addEventListener('click', () => { page--; renderGrid(); });
 el('next').addEventListener('click', () => { page++; renderGrid(); });
 el('select-folder').addEventListener('click', () => {
   for (const item of items) {
-    if (!item.imported) selection.add(item.id);
+    if (!item.imported && !item.archive_only) selection.add(item.id);
   }
   updateSelection();
 });
@@ -1065,8 +1897,8 @@ el('clear').addEventListener('click', () => {
   if (moveFocus) (el('select-folder').disabled ? el('grid-wrap') : el('select-folder')).focus();
 });
 window.addEventListener('pywebviewready', () => {
-  el('wechat').disabled = false;
-  el('to-qq').disabled = false;
+  document.querySelectorAll('.platform-node-hit, .route-arrow').forEach(button => { button.disabled = false; });
+  updateSourceDialog();
   setText('bridge-status', '');
   for (const platform of Object.keys(sessions)) void watchConnection(platform);
 }, { once: true });

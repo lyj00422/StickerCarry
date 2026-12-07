@@ -163,8 +163,11 @@ class QQBridge:
         }
 
 
-def _collection(client):
-    items = client.request("list").get("items")
+def _collection(client, expected_account):
+    snapshot = client.request("list")
+    if expected_account is not None and snapshot.get("account") != expected_account:
+        raise StickerApiError("target_account_changed")
+    items = snapshot.get("items")
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise StickerApiError("qq_invalid_response")
     digests = {
@@ -254,12 +257,11 @@ def export_favorites(client, account, output, *, should_stop, on_progress):
     if collection["revision"] != account:
         raise StickerApiError("favorites_changed")
     items = collection["items"]
-    output.mkdir(parents=True, exist_ok=True)
     cached = {
         path.stem: path
         for path in output.iterdir()
         if path.is_file() and path.suffix != ".tmp"
-    }
+    } if output.is_dir() else {}
     copied = reused = 0
     paths, failed = [], []
     for index, item in enumerate(items, 1):
@@ -281,6 +283,7 @@ def export_favorites(client, account, output, *, should_stop, on_progress):
                 path = output / (name + extension)
                 temporary = path.with_suffix(".tmp")
                 try:
+                    output.mkdir(parents=True, exist_ok=True)
                     temporary.write_bytes(data)
                     temporary.replace(path)
                 except OSError:
@@ -332,7 +335,7 @@ def _stage(path, directory):
 
 def import_images(
     client, paths, *, should_stop, on_progress, history=None, delays=(0, 0.8, 1.6),
-    staging_dir=None,
+    staging_dir=None, expected_account=None,
 ):
     """Submit original bytes in sequence and pause when a write cannot be confirmed."""
     if should_stop():
@@ -344,7 +347,7 @@ def import_images(
             "results": [],
         }
     try:
-        digests, known_ids = _collection(client)
+        digests, known_ids = _collection(client, expected_account)
     except StickerApiError as error:
         return {
             "ok": False,
@@ -358,6 +361,7 @@ def import_images(
     results = []
     status = "done"
     batch_error = None
+    account_params = {"account": expected_account} if expected_account is not None else {}
     staging = (
         nullcontext(staging_dir)
         if staging_dir is not None
@@ -381,12 +385,14 @@ def import_images(
                     status = "cancelled"
                 else:
                     submitted = True
-                    reply = client.request("add", {"path": str(staged)}, timeout=90)
+                    reply = client.request(
+                        "add", {"path": str(staged), **account_params}, timeout=90
+                    )
                     if reply.get("ok") is not True:
                         raise StickerApiError("qq_add_unconfirmed")
                     for delay in delays:
                         time.sleep(delay)
-                        observed, ids = _collection(client)
+                        observed, ids = _collection(client, expected_account)
                         emoji_id = reply.get("emojiId")
                         if digest in observed or (
                             isinstance(emoji_id, str) and emoji_id in ids
@@ -407,7 +413,10 @@ def import_images(
                     if isinstance(error, StickerApiError)
                     else "qq_file_error"
                 )
-                if submitted and code != "qq_add_rejected":
+                if code == "target_account_changed":
+                    batch_error = code
+                    status = "paused"
+                elif submitted and code != "qq_add_rejected":
                     code = "qq_add_unconfirmed"
                     status = "paused"
                 item["error"] = code

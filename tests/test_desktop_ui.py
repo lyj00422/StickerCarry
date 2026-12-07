@@ -54,7 +54,7 @@ window.pywebview = { api: {
   },
   export_wechat: async () => {
     mock.calls.push(['export_wechat']);
-    mock.task = { running: false, result: { exported: 0, total: 0, skipped: [], folder: 'exports/wechat' } };
+    mock.task = { running: false, result: { exported: 0, total: 0, skipped: [] } };
     return { ok: true };
   },
   favorites: async platform => ({ ok: true, collection: {
@@ -135,7 +135,7 @@ class DesktopUiTests(unittest.TestCase):
                 return mock.sessions.qq;
             };
         }""")
-        page.locator("#qq-connect").click()
+        page.locator('#target-connect').click()
         expect(page.locator(".qr-frame")).to_be_visible()
         page.get_by_role("button", name="刷新二维码").click(timeout=3000)
         expect(page.locator(".qr-frame")).to_be_hidden()
@@ -208,19 +208,116 @@ class DesktopUiTests(unittest.TestCase):
         self.assertEqual(page.evaluate("mock.calls[0]"), ["register", [0, 1, 3, 4, 6, 7, 8, 9, 10, 11], "wechat"])
         self.assertEqual(self.errors, [])
 
+    def test_xhs_setup_waits_for_detection_and_switches_to_manual_connection(self):
+        page = self.page
+        page.evaluate("""() => {
+            const devices = [{serial: 'mumu', state: 'device'}, {serial: 'second', state: 'device'}];
+            const selected = {serial: 'mumu', version: '9.31.2', foreground_package: 'com.xingin.xhs'};
+            mock.xhsStatus = {ok: true, devices: devices.slice(0, 1), selected};
+            mock.xhsCalls = [];
+            const api = pywebview.api;
+            api.xhs_device_status = async () => {
+                mock.xhsCalls.push('detect');
+                return mock.xhsStatus;
+            };
+            api.xhs_discover_devices = async (adb, endpoint) => {
+                mock.xhsCalls.push(['discover', adb, endpoint]);
+                return {ok: true, devices, selected: null};
+            };
+            api.xhs_select_device = async (serial, adb, endpoint) => {
+                mock.xhsCalls.push(['connect', serial, adb, endpoint]);
+                return {ok: true, devices, selected: {...selected, serial}};
+            };
+        }""")
+        setup = page.locator("#xhs-device-dialog")
+        manual = page.locator("#xhs-manual-dialog")
+        page.get_by_role("button", name="QQ 到 小红书", exact=True).click()
+        expect(setup).to_be_visible()
+        expect(setup).to_contain_text("下载安装并启动 MuMu")
+        expect(page.locator("#xhs-open-manual")).to_be_hidden()
+        expect(page.locator("#xhs-target-settings")).to_be_visible()
+        self.assertEqual(page.evaluate("mock.xhsCalls"), [])
+        page.locator("#xhs-discover").click()
+        expect(setup).to_be_hidden()
+        expect(page.locator("#xhs-target-settings")).to_have_text("小红书 · 9.31.2")
+        page.get_by_role("button", name="日常收藏", exact=True).click()
+        page.locator("#select-folder").click()
+        expect(page.locator("#register")).to_be_enabled()
+        page.evaluate("mock.xhsStatus = {ok: false, error: 'xhs_device_offline'}")
+        page.locator("#xhs-target-settings").click()
+        expect(setup).to_be_visible()
+        self.assertEqual(page.evaluate("mock.xhsCalls"), ["detect"])
+        page.locator("#xhs-discover").click()
+        expect(page.locator("#xhs-device-status")).to_contain_text("设备离线")
+        expect(page.locator("#xhs-discover")).to_have_text("重新检测")
+        expect(page.locator("#register")).to_be_disabled()
+        page.locator("#xhs-open-manual").click()
+        expect(setup).to_be_hidden()
+        expect(manual).to_be_visible()
+        expect(page.locator("#xhs-select-device")).to_be_disabled()
+        expect(page.locator("#xhs-find-devices")).to_be_disabled()
+        adb = r"C:\MuMu\shell\adb.exe"
+        page.locator("#xhs-adb-path").fill(adb)
+        page.locator("#xhs-endpoint").fill("127.0.0.1:16384")
+        page.locator("#xhs-find-devices").click()
+        expect(page.locator("#xhs-manual-status")).to_contain_text("请选择要连接的设备")
+        page.locator("#xhs-device").select_option("second")
+        page.locator("#xhs-select-device").click()
+        expect(manual).to_be_hidden()
+        expect(page.locator("#register")).to_be_enabled()
+        self.assertEqual(page.evaluate("mock.xhsCalls.slice(2)"), [
+            ["discover", adb, "127.0.0.1:16384"], ["connect", "second", adb, "127.0.0.1:16384"],
+        ])
+        self.assertEqual(self.errors, [])
+
     def test_direction_source_controls_and_window_layout(self):
         page = self.page
         expect(page.get_by_role("banner")).to_have_count(0)
-        expect(page.locator("#welcome").get_by_role("button")).to_have_count(2)
-        expect(page.locator("#welcome .sticker-stack span")).to_have_text(["🐧", "✨", "😊"])
-        expect(page.locator("#welcome")).not_to_have_css("background-image", "none")
-        self.enter("#wechat")
+        welcome = page.locator("#welcome")
+        expect(welcome.get_by_role("button")).to_have_count(16)
+        expect(welcome.get_by_role("heading", name="选择迁移方向")).to_be_visible()
+        expect(welcome.locator(".route-node small")).to_have_text([
+            "抖音", "小红书", "QQ账号互传", "微信账号互传", "Telegram账号互传",
+        ])
+        expect(welcome.locator(".route-stroke:not(.unavailable)")).to_have_count(13)
+        expect(welcome.locator(".route-arrow")).to_have_count(13)
+        expect(welcome.locator(".route-muted-arrow")).to_have_count(7)
+        unavailable = welcome.locator(".route-stroke.unavailable")
+        self.assertEqual(set(unavailable.evaluate_all("lines => lines.map(line => line.dataset.direction)")), {
+            "qq/douyin", "wechat/douyin", "telegram/douyin", "xiaohongshu/douyin",
+            "xiaohongshu/qq", "xiaohongshu/wechat", "xiaohongshu/telegram",
+        })
+        expect(welcome.locator(".legend-unavailable")).to_have_text("暂不支持")
+        expect(unavailable.first).to_have_css("pointer-events", "none")
+        for platform in ("QQ", "微信", "Telegram"):
+            expect(welcome.get_by_role("button", name=f"{platform}账号互传")).to_be_visible()
+        for platform in ("QQ", "微信", "Telegram", "小红书"):
+            expect(welcome.get_by_role("button", name=f"抖音 到 {platform}", exact=True)).to_be_visible()
+        expect(welcome.locator('[data-route$="-to-douyin"]')).to_have_count(0)
+        expect(welcome.locator('[data-route^="xiaohongshu-to-"]')).to_have_count(0)
+        for selector in ('#douyin-import-dialog', '#xhs-export-dialog', '#source-xhs-fields'):
+            expect(page.locator(selector)).to_have_count(0)
+        for size in ({"width": 800, "height": 540}, {"width": 390, "height": 844}):
+            page.set_viewport_size(size)
+            expect(welcome.locator(".route-map")).to_be_in_viewport(ratio=.9)
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth === innerWidth"))
+            self.assertTrue(welcome.locator(".route-arrow").evaluate_all("""arrows => arrows.every(arrow => {
+                const {x, y, width, height} = arrow.getBoundingClientRect();
+                const point = [x + width / 2, y + height / 2];
+                const map = arrow.closest('.route-map').getBoundingClientRect();
+                if (point[0] <= map.left || point[0] >= map.right) return true;
+                return arrow.contains(document.elementFromPoint(...point));
+            })"""))
+        page.set_viewport_size({"width": 1100, "height": 740})
+        graph = welcome.locator(".route-diagram").bounding_box()
+        self.assertGreater(graph["height"] / graph["width"], .55)
+        qq_to_wechat = welcome.get_by_role("button", name="QQ 到 微信", exact=True)
+        qq_to_wechat.hover()
+        expect(welcome.locator("#route-preview")).to_have_text("QQ → 微信")
+        qq_to_wechat.click()
+        expect(page.locator("#workspace")).to_be_visible()
         expect(page.get_by_role("banner")).to_have_count(0)
         expect(page.locator("#workspace")).to_have_css("background-image", "none")
-        self.assertEqual(
-            page.locator("#welcome").evaluate("el => getComputedStyle(el).backgroundColor"),
-            page.locator("#workspace").evaluate("el => getComputedStyle(el).backgroundColor"),
-        )
         expect(page.locator("#folders [aria-current=true]")).to_have_count(0)
         expect(page.locator("#folder-title")).to_have_text("选择文件夹")
         expect(page.locator("#register-all")).to_be_disabled()
@@ -230,6 +327,7 @@ class DesktopUiTests(unittest.TestCase):
         page.locator("#add").click()
         expect(page.locator("#folder-title")).to_have_text("日常收藏")
         page.evaluate("mock.sessions.qq = { state: 'succeeded', account: '123456789' }")
+        expect(page.locator('#export')).to_have_class('source-ready')
         page.locator("#export").click()
         expect(page.locator("#message")).to_contain_text("6 张")
         expect(page.locator("#folder-title")).to_have_text("123456789")
@@ -253,15 +351,16 @@ class DesktopUiTests(unittest.TestCase):
         expect(direction).to_have_text("QQ → WX")
         direction.get_by_text("QQ", exact=True).click()
         expect(page.locator("#welcome")).to_be_hidden()
-        expect(page.locator("select")).to_have_count(0)
+        expect(page.locator("select:visible")).to_have_count(0)
         expect(page.locator("#manage-favorites")).to_have_text("管理 QQ 收藏")
         expect(direction).to_have_text("WX → QQ")
         expect(direction).to_be_focused()
         expect(page.locator("#folders [aria-current=true]")).to_have_count(0)
         expect(page.locator(".card")).to_have_count(0)
-        page.evaluate("mock.sessions.wechat = { state: 'succeeded' }")
+        page.evaluate("mock.sessions.wechat = { state: 'succeeded', account: 'wxid_example' }")
+        expect(page.locator('#export')).to_have_class('source-ready')
         page.locator("#export").click()
-        expect(page.locator("#folder-title")).to_have_text("微信")
+        expect(page.locator("#folder-title")).to_have_text("选择文件夹")
         expect(page.locator("#message")).to_contain_text("已导出 0 / 0 张")
         page.get_by_role("button", name="全部表情", exact=True).click()
         expect(page.locator(".card.imported")).to_have_count(0)
@@ -282,20 +381,20 @@ class DesktopUiTests(unittest.TestCase):
         page.locator("#home").click()
         expect(page.locator("#wechat")).to_be_focused()
         self.enter("#to-qq")
-        expect(page.locator("select")).to_have_count(0)
+        expect(page.locator("select:visible")).to_have_count(0)
         page.evaluate("""async () => {
             mock.sessions.qq = {
                 state: 'awaiting_scan', qr: 'test-qr', image: await pywebview.api.thumbnail(0)
             };
         }""")
-        expect(page.locator("#qq-session")).to_have_text("待扫码")
-        page.locator("#qq-connect").click()
+        expect(page.locator('#target-session')).to_have_text('待扫码')
+        page.locator('#target-connect').click()
         expect(page.get_by_role("img", name="QQ登录二维码")).to_be_visible()
         page.evaluate("mock.sessions.qq = { state: 'expired' }")
         expect(page.locator("#retry")).to_have_text("重试")
         expect(page.locator(".qr-frame")).to_be_hidden()
         page.locator("#back").click()
-        expect(page.locator("#qq-connect")).to_be_focused()
+        expect(page.locator('#target-connect')).to_be_focused()
         self.assertEqual(self.errors, [])
 
     def test_batch_edit_with_ctrl_shift_and_context_menu_keeps_previews(self):
@@ -340,16 +439,14 @@ class DesktopUiTests(unittest.TestCase):
           mock.sessions.qq = { state: 'succeeded', account: '123456789' };
           mock.sessions.wechat = { state: 'succeeded', account: 'wechat-one' };
         }""")
-        expect(page.locator("#qq-account")).to_have_text("QQ 123456789")
-        page.locator("#qq-account").click()
-        page.locator("#logout").click()
-        expect(page.locator("#qq-account")).to_have_text("QQ 未连接")
+        expect(page.locator('#export')).to_have_text('导出 QQ 收藏 · 123456789')
+        page.locator('#change-source-account').click()
+        expect(page.locator('#sign-in')).to_be_visible()
         page.evaluate("mock.sessions.qq = { state: 'succeeded', account: '987654321' }")
-        page.locator("#qq-account").click()
-        expect(page.locator("#qq-account")).to_have_text("QQ 987654321")
-        page.locator("#wechat-connect").click()
-        page.locator("#logout").click()
-        expect(page.locator("#wechat-session")).to_have_text("未连接")
+        expect(page.locator('#export')).to_have_text('导出 QQ 收藏 · 987654321')
+        page.locator('#target-connect').click()
+        page.locator('#logout').click()
+        expect(page.locator('#target-session')).to_have_text('未连接')
         page.evaluate("mock.sessions.wechat = { state: 'succeeded', account: 'wechat-two' }")
         page.locator("#manage-favorites").click()
         expect(page.locator("#favorites-grid img")).to_have_count(3)
@@ -363,44 +460,320 @@ class DesktopUiTests(unittest.TestCase):
         expect(page.locator("#folder-title")).to_have_text("QQ收藏管理")
         self.assertEqual(self.errors, [])
 
+    def test_same_platform_routes_keep_source_selection_after_target_login(self):
+        page = self.page
+        for platform, account_from, account_to, short in (
+            ("qq", "12345", "67890", "QQ"),
+            ("wechat", "wxid_source", "wxid_target", "WX"),
+        ):
+            with self.subTest(platform=platform):
+                page.evaluate("""([platform, source]) => {
+                    const bridge = pywebview.api;
+                    const path = 'exports/source';
+                    const another = 'exports/another';
+                    let exported = false;
+                    let confirmed = [];
+                    mock.calls = [];
+                    mock.sessions[platform] = { state: 'succeeded', account: source };
+                    bridge.library = async () => ({
+                        folders: [
+                            ...(exported ? [{ path, name: source, account: source, platform }] : []),
+                            { path: another, name: '另一个来源', account: 'another', platform },
+                            { path: 'daily', name: '本地文件夹' },
+                        ],
+                        items: [
+                            ...(exported ? [1, 2].map(id => ({
+                                id, name: `来源表情 ${id}.png`, folders: [path],
+                                imported: mock.sessions[platform].account === source || confirmed.includes(id),
+                            })) : []),
+                            { id: 3, name: '其他账号表情.png', folders: [another] },
+                            { id: 4, name: '本地表情.png', folders: ['daily'] },
+                        ],
+                    });
+                    bridge['export_' + platform] = async () => {
+                        exported = true;
+                        mock.task = { running: false, result: {
+                            account: source, folder: path, copied: 2, reused: 0, failed: [],
+                            exported: 2, total: 2, skipped: [],
+                        } };
+                        return { ok: true };
+                    };
+                    bridge.register = async (...args) => {
+                        mock.calls.push(['register', ...args]);
+                        const [ids] = args;
+                        confirmed = ids;
+                        mock.task = { running: false, confirmed_ids: ids, result: {
+                            ok: true, status: 'done', total: ids.length, done: ids.length, results: [],
+                        } };
+                        return { ok: true };
+                    };
+                }""", [platform, account_from])
+                page.locator(f"#{platform}-node").click()
+                expect(page.locator('#export')).to_have_class('source-ready')
+                expect(page.locator("#workspace")).to_be_visible()
+                expect(page.locator("#direction-toggle")).to_have_text(f"{short} → {short}")
+                expect(page.locator("#manage-favorites")).to_be_hidden()
+                expect(page.locator("#add")).to_be_hidden()
+                expect(page.locator("#register")).to_be_disabled()
+                page.locator("#export").click()
+                expect(page.locator('#export')).to_contain_text(account_from)
+                expect(page.locator('#target-session')).to_have_text(f'待切换 · {account_from}')
+                expect(page.locator("#grid .card")).to_have_count(2)
+                expect(page.locator("#folders button")).to_have_text([account_from, "另一个来源"])
+                page.get_by_role("button", name="来源表情 1.png").click()
+                expect(page.locator("#register")).to_be_disabled()
+                expect(page.locator("#register-all")).to_be_disabled()
+
+                page.locator('#target-connect').click()
+                expect(page.locator('#account-dialog-status')).to_have_text(account_from)
+                page.locator('#logout').click()
+                expect(page.locator('#target-session')).to_contain_text('未连接')
+                page.evaluate("""async platform => {
+                    mock.sessions[platform] = {
+                        state: 'awaiting_scan', qr: 'target', image: await pywebview.api.thumbnail(0),
+                    };
+                }""", platform)
+                page.locator('#target-connect').click()
+                expect(page.locator("#sign-in")).to_be_visible()
+                page.evaluate("""([platform, account]) => {
+                    mock.sessions[platform] = { state: 'succeeded', account };
+                }""", [platform, account_to])
+                expect(page.locator('#target-session')).to_contain_text(account_to)
+                expect(page.locator("#selection")).to_have_text("已选 1 张")
+                if platform == "qq":
+                    page.locator("#register").click()
+                    expected_ids = [1]
+                else:
+                    page.once("dialog", lambda dialog: dialog.accept())
+                    page.locator("#register-all").click()
+                    expected_ids = [1, 2]
+                count = len(expected_ids)
+                expect(page.locator("#message")).to_contain_text(f"已确认 {count} / {count} 张")
+                self.assertEqual(page.evaluate("mock.calls"), [
+                    ["logout", platform],
+                    ["register", expected_ids, platform, account_from, account_to],
+                ])
+                page.locator("#home").click()
+                expect(page.locator(f"#{platform}-node")).to_be_focused()
+        self.assertEqual(self.errors, [])
+
+    def test_telegram_desktop_guide_is_visible_in_source_dialog(self):
+        page = self.page
+        page.set_viewport_size({"width": 800, "height": 540})
+        self.enter("#telegram-to-wechat")
+        source = page.get_by_role("dialog", name="读取 Telegram 贴纸")
+        screenshot = source.get_by_role("img", name="Telegram Desktop 截图。", exact=False)
+        expect(screenshot).to_be_in_viewport(ratio=1)
+        screenshot.evaluate("image => image.decode()")
+        expect(source).to_contain_text("随便打开一个聊天")
+        expect(source).to_contain_text("等已添加的贴纸预览都显示出来")
+        expect(page.locator("#read-source-pack")).to_be_in_viewport()
+        self.assertEqual(page.evaluate("mock.calls"), [])
+        self.assertEqual(self.errors, [])
+
+    def test_telegram_pack_source_and_publish_link(self):
+        page = self.page
+        page.evaluate("""() => {
+            const api = pywebview.api;
+            const group = 'telegram/ordered';
+            const pack = group + '/sample_pack';
+            api.library = async () => ({
+                folders: mock.packLoaded ? [
+                    {path: group, name: 'Telegram 已添加贴纸包', external: true,
+                     source: 'telegram', depth: 1, count: 2, pack_total: 3},
+                    {path: pack, name: 'sample_pack', external: true,
+                     source: 'telegram', depth: 2, count: 2, pack_total: 3, telegram_pack: true},
+                    {path: 'local', name: 'Unrelated folder', source: 'local', external: true}
+                ] : [],
+                items: mock.packLoaded ? [
+                    {id: 'sticker', name: 'sample.webp', folders: [group, pack]},
+                    {id: 'animation', name: 'sample.tgs', folders: [group, pack], archive_only: true},
+                    {id: 'preview', name: 'missing.webp', folders: [group, pack], archive_only: true, preview_only: true},
+                    {id: 'unrelated', name: 'unrelated.webp', folders: ['local']}
+                ] : [],
+            });
+            api.import_external = async (...args) => {
+                mock.calls.push(args);
+                mock.packLoaded = true;
+                mock.task = { running: false, result: {
+                    ok: true, added: 2, reused: 0, failed: [], folder: group,
+                    pack_count: 1, total: 3, missing: 1, unsupported: 0, invalid: 0, previews_only: 1
+                } };
+                return { ok: true };
+            };
+            api.save_telegram_pack = async folder => {
+                mock.calls.push(['save', folder]);
+                mock.task = { running: false, result: { ok: true, done: 1, path: 'sample_pack.zip' } };
+                return { ok: true };
+            };
+            api.create_telegram_pack = async (...args) => {
+                mock.calls.push(args);
+                mock.task = { running: false, result: {
+                    ok: true, done: 1, failed: [], duplicates: 0, url: 'https://t.me/addstickers/bridge_by_fixture_bot',
+                } };
+                return { ok: true };
+            };
+        }""")
+        self.enter("#telegram-to-wechat")
+        expect(page.locator("#source-dialog-title")).to_have_text("读取 Telegram 贴纸")
+        expect(page.locator("#read-source-pack")).to_be_enabled()
+        expect(page.locator("#read-source-cache")).to_have_count(0)
+        expect(page.locator("#telegram-unlock-dialog")).to_be_hidden()
+        expect(page.locator("#source-telegram-fields")).to_contain_text("读取时会在此窗口询问")
+        page.locator("#read-source-pack").click()
+        expect(page.locator("#folder-title")).to_have_text("sample_pack（已缓存 2/3）")
+        expect(page.locator("#message")).to_contain_text("仅预览 1 张")
+        expect(page.get_by_role("button", name="Unrelated folder")).to_have_count(0)
+        animation = page.get_by_role("img", name="sample.tgs · 随贴纸包保存为 ZIP")
+        expect(animation.locator("img")).to_be_visible()
+        preview = page.get_by_role("img", name="missing.webp · 仅预览")
+        expect(preview.locator("img")).to_be_visible()
+        page.locator("#select-folder").click()
+        expect(page.locator("#selection")).to_have_text("已选 1 张")
+        page.locator("#save-telegram-pack").click()
+        expect(page.locator("#message")).to_contain_text("已保存 1 张")
+        page.locator("#home").click()
+        self.enter("#qq-to-telegram")
+        expect(page.locator("#export")).to_have_text("登录 QQ 账号")
+        page.locator('#home').click()
+        page.get_by_role('button', name='Telegram账号互传').click()
+        expect(page.locator('#direction-toggle')).to_have_text('Telegram → Telegram')
+        for size in ({'width': 1100, 'height': 740}, {'width': 800, 'height': 540}):
+            page.set_viewport_size(size)
+            self.assertTrue(page.evaluate('''() => {
+                const bounds = selector => document.querySelector(selector).getBoundingClientRect();
+                const sidebar = bounds('.sidebar');
+                const direction = bounds('#direction-toggle');
+                const label = bounds('#route-target');
+                const [button, token] = ['#export', '#telegram-target-settings'].map(bounds);
+                return label.right <= direction.right && direction.right <= button.right
+                    && token.right <= sidebar.right && Math.abs(token.width - button.width) < 1;
+            }'''))
+        expect(page.locator('#source-dialog')).to_be_visible()
+        page.locator('#read-source-pack').click()
+        expect(page.locator('#folder-title')).to_have_text('sample_pack（已缓存 2/3）')
+        expect(page.get_by_role('button', name='Unrelated folder')).to_have_count(0)
+        expect(page.locator("#import-filter")).to_be_hidden()
+        page.set_viewport_size({"width": 800, "height": 540})
+        token = page.get_by_label("Bot Token", exact=True)
+        expect(token).to_be_in_viewport()
+        expect(token).to_have_attribute("type", "password")
+        page.get_by_role("button", name="如何获取 Bot Token").click()
+        token_help = page.get_by_role("dialog", name="如何获取 Bot Token")
+        expect(token_help.locator("strong").filter(has_text="@BotFather")).to_be_visible()
+        expect(token_help).to_contain_text("/newbot")
+        expect(token_help).to_contain_text("/mybots")
+        expect(token_help).to_contain_text("/start")
+        token_help.get_by_role("button", name="关闭").click()
+        page.get_by_role("button", name="sample_pack（2/3）", exact=True).click()
+        page.locator("#register-all").click()
+        expect(token).to_be_focused()
+        expect(page.locator("#message")).to_have_text("请先填写 Bot Token。")
+        token.fill("fixture-token")
+        page.locator("#register-all").click()
+        expect(page.locator("#telegram-dialog")).to_be_visible()
+        expect(page.locator("#telegram-selection")).to_contain_text("已选 1 张")
+        page.get_by_text("怎么找到自己的数字 ID？", exact=True).click()
+        expect(page.get_by_text("from_id", exact=True)).to_be_visible()
+        page.locator("#telegram-owner").fill("123456")
+        page.locator("#telegram-title").fill("试用")
+        page.get_by_role("button", name="创建并获取链接").click()
+        expect(page.locator("#telegram-pack-url")).to_be_visible()
+        expect(page.locator("#telegram-pack-url")).to_have_value("https://t.me/addstickers/bridge_by_fixture_bot")
+        expect(token).to_have_value("fixture-token")
+        page.locator("#home").click()
+        expect(page.locator("#telegram-target-token")).to_have_value("")
+        self.assertEqual(page.evaluate("mock.calls"), [
+            ["telegram", "desktop_packs", ""],
+            ["save", "telegram/ordered/sample_pack"],
+            ["telegram", "desktop_packs", ""],
+            [["sticker"], "fixture-token", "123456", "试用"],
+        ])
+        self.assertEqual(self.errors, [])
+
+    def test_telegram_local_password_is_requested_retried_and_cancelled(self):
+        page = self.page
+        page.evaluate("""() => {
+            const api = pywebview.api;
+            api.import_external = async (...args) => {
+                mock.calls.push(args);
+                const passcode = args[2];
+                const errors = {
+                    '': 'telegram_local_password_required',
+                    wrong: 'telegram_local_password_retry',
+                    damaged: 'telegram_local_data_locked',
+                };
+                const error = errors[passcode];
+                const result = error ? {error} : {
+                    ok: true, added: 1, reused: 0, total: 1, pack_count: 1,
+                    failed: [], missing: 0, unsupported: 0, invalid: 0,
+                };
+                mock.task = {running: false, result};
+                return {ok: true};
+            };
+        }""")
+        self.enter("#telegram-to-wechat")
+        dialog = page.get_by_role("dialog", name="解锁 Telegram 本机贴纸")
+        passcode = page.get_by_label("Telegram Desktop 本地锁定密码", exact=True)
+        expect(passcode).to_be_hidden()
+        page.locator("#read-source-pack").click()
+        expect(dialog).to_be_visible()
+        expect(passcode).to_be_focused()
+        expect(dialog).to_contain_text("两步验证密码")
+        passcode.press("Enter")
+        expect(dialog).to_be_visible()
+        passcode.fill("wrong")
+        passcode.press("Enter")
+        expect(dialog.get_by_role("alert")).to_be_visible()
+        expect(passcode).to_have_value("")
+        passcode.fill("  correct  ")
+        passcode.press("Enter")
+        expect(dialog).to_be_hidden()
+        expect(page.locator("#message")).to_contain_text("已读取 1 个贴纸包")
+
+        page.locator("#export").click()
+        page.locator("#read-source-pack").click()
+        expect(dialog).to_be_visible()
+        passcode.fill("discarded")
+        passcode.press("Escape")
+        expect(dialog).to_be_hidden()
+        expect(passcode).to_have_value("")
+        expect(page.locator("#message")).to_have_text("")
+        page.locator("#export").click()
+        page.locator("#read-source-pack").click()
+        passcode.fill("damaged")
+        passcode.press("Enter")
+        expect(page.locator("#message")).to_contain_text("无法读取 Telegram 本机资料")
+        expect(dialog).to_be_hidden()
+        self.assertEqual(page.evaluate("mock.calls.map(args => args[2])"),
+                         ["", "wrong", "  correct  ", "", "", "damaged"])
+        self.assertEqual(self.errors, [])
+
     def test_account_status_stays_visible_in_the_workspace(self):
         self.enter("#to-qq")
         page = self.page
-        statuses = page.get_by_role("group", name="账号连接")
-        qq = statuses.locator("#qq-connect")
-        wechat = statuses.locator("#wechat-connect")
-        expect(qq).to_be_in_viewport(timeout=1000)
-        expect(wechat).to_be_in_viewport()
-        status_box = statuses.bounding_box()
-        sidebar_box = page.get_by_role("complementary").bounding_box()
-        self.assertAlmostEqual(status_box["x"], sidebar_box["x"], delta=1)
-        self.assertAlmostEqual(status_box["y"], sidebar_box["y"] + sidebar_box["height"], delta=1)
-
-        for size in ({"width": 800, "height": 540}, {"width": 390, "height": 844}):
+        statuses = page.get_by_role('group', name='迁移账号')
+        target = statuses.locator('#target-connect')
+        expect(statuses.get_by_role('button')).to_have_count(1)
+        expect(target).to_be_in_viewport()
+        for size in ({'width': 800, 'height': 540}, {'width': 390, 'height': 844}):
             with self.subTest(size=size):
                 page.set_viewport_size(size)
-                expect(qq).to_be_in_viewport(ratio=1)
-                expect(wechat).to_be_in_viewport(ratio=1)
-                qq_box, wechat_box = qq.bounding_box(), wechat.bounding_box()
-                self.assertAlmostEqual(qq_box["x"], wechat_box["x"], delta=1)
-                self.assertGreaterEqual(wechat_box["y"], qq_box["y"] + qq_box["height"])
+                expect(target).to_be_in_viewport(ratio=1)
 
-        expect(qq.get_by_role("status")).to_have_text("QQ 未连接")
-        expect(wechat.get_by_role("status")).to_have_text("WX 恢复中")
-        qq_state = qq.locator("#qq-session")
-        idle_color = qq_state.evaluate("el => getComputedStyle(el).color")
-
+        expect(page.locator('#export')).to_have_text('登录微信账号')
+        expect(target.get_by_role('status')).to_have_text('导入 QQ 未连接')
+        target_state = target.locator('#target-session')
+        idle_color = target_state.evaluate('el => getComputedStyle(el).color')
         page.evaluate("mock.sessions.qq = { state: 'succeeded', account: '123456789' }")
-        expect(qq.get_by_role("status")).to_have_text("QQ 已连接")
-        expect(qq_state).not_to_have_css("color", idle_color)
-        expect(qq).to_have_accessible_name("QQ 已连接 · 123456789")
+        expect(target.get_by_role('status')).to_have_text('导入 QQ 已连接 · 123456789')
+        expect(target_state).not_to_have_css('color', idle_color)
+        expect(target).to_have_accessible_name('导入 · QQ 已连接 · 123456789')
 
         page.evaluate("mock.sessions.wechat = { state: 'error', code: 'native_runtime_error' }")
-        expect(wechat.get_by_role("status")).to_have_text("WX 连接异常")
-        page.locator("#direction-toggle").click()
-        expect(qq.get_by_role("status")).to_have_text("QQ 已连接")
-        expect(wechat).to_be_visible()
-        page.locator("#home").click()
-        expect(qq).to_be_hidden()
-        expect(wechat).to_be_hidden()
+        page.locator('#direction-toggle').click()
+        expect(page.locator('#export')).to_have_text('导出 QQ 收藏 · 123456789')
+        expect(target.get_by_role('status')).to_have_text('导入 微信 连接异常')
+        page.locator('#home').click()
+        expect(statuses).to_be_hidden()
         self.assertEqual(self.errors, [])

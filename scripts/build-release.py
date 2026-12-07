@@ -10,7 +10,7 @@ import sys
 import tempfile
 from urllib.request import urlopen
 
-from PyInstaller.utils.hooks import copy_metadata
+from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
 from build_qq_runtime import stage_qq_runtime, verify_node_zip
 
@@ -18,7 +18,15 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "WeChat-QQ-Sticker"
 WEBVIEW2_INSTALLER = "MicrosoftEdgeWebview2Setup.exe"
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
-PYTHON_METADATA = {"Pillow": False, "pywebview": True, "qqwx_native": False}
+PYTHON_METADATA = {
+    "Pillow": False,
+    "curl_cffi": True,
+    "tgcrypto": False,
+    "pywebview": True,
+    "qqwx_native": False,
+    "uiautomator2": False,
+    "adbutils": False,
+}
 
 
 def main():
@@ -85,8 +93,24 @@ def build_release(node_zip, installer, staging, version):
     ]
     desktop_assets = [
         arg
-        for name in ("desktop.html", "desktop.css", "desktop.js", "app-icon.svg", "app-icon.ico")
+        for name in (
+            "desktop.html", "desktop.css", "desktop.js", "platform-icons.svg",
+            "app-icon.svg", "app-icon.ico", "telegram-stickers-guide.png",
+        )
         for arg in ("--add-data", f"{ROOT / 'qq_wx_bridge' / name};qq_wx_bridge")
+    ]
+    android_assets = [
+        arg
+        for source, destination in collect_data_files("uiautomator2", includes=["assets/u2.apk"])
+        for arg in ("--add-data", f"{source};{destination}")
+    ]
+    if not android_assets:
+        raise RuntimeError("uiautomator2 Android runtime APK not found")
+    # WebView2 is the only UI backend, and MuMu captures PIL images, not OpenCV frames.
+    excluded_modules = [
+        arg
+        for name in ("cv2", "numpy", "PyQt5", "PyQt6", "PySide2", "PySide6")
+        for arg in ("--exclude-module", name)
     ]
     subprocess.run(
         [
@@ -117,6 +141,12 @@ def build_release(node_zip, installer, staging, version):
             "webview",
             "--collect-all",
             "_qqwx_native",
+            "--collect-all",
+            "curl_cffi",
+            *android_assets,
+            *excluded_modules,
+            "--collect-all",
+            "adbutils",
             "--hidden-import",
             "webview.platforms.winforms",
             "--hidden-import",
@@ -130,6 +160,10 @@ def build_release(node_zip, installer, staging, version):
     stage_qq_runtime(node_zip, app / "runtime" / "qq", staging / "node-tools")
     for name in ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, app / name)
+    images = app / "docs" / "images"
+    images.mkdir(parents=True)
+    for name in ("direction-picker.png", "sticker-selection.png", "favorites-management.png"):
+        shutil.copy2(ROOT / "docs" / "images" / name, images / name)
     for name in ("LICENSE_PYTHON.txt", "LICENSE.txt", "LICENSE"):
         source = Path(sys.base_prefix) / name
         if source.is_file():
