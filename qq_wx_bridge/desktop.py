@@ -10,15 +10,20 @@ import sys
 import threading
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
+from time import monotonic
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 from PIL import Image, ImageOps
 
-from . import douyin_source, external_source, media, qq_bridge, qq_source, telegram_source, telegram_stickers, wechat_source
+from . import (
+    douyin_import, douyin_source, external_source, media, qq_bridge, qq_source, telegram_source,
+    telegram_stickers, wechat_source, xhs_device, xhs_import, xhs_profile,
+)
 from .qq_bridge import QQBridge
 from .pipeline import Pipeline
 from .sticker_api import (
@@ -80,6 +85,17 @@ class Desktop:
         self._douyin_lock = threading.Lock()
         self._douyin_cookie = ""
         self._douyin_account = ""
+        self._douyin_import_window = None
+        self._douyin_batch = []
+        self._douyin_baseline = None
+        self._xhs_device_lock = threading.Lock()
+        self._xhs_device_settings = self._pipeline.work_dir / "xhs-device.json"
+        self._xhs_config = {
+            "adb_path": "", "endpoint": "", "serial": "", "account_label": "",
+        }
+        self._xhs_target = None
+        self._xhs_export_state = None
+        self._load_xhs_config()
         state = (
             Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
             / "QQ-WX-Bridge"
@@ -92,7 +108,10 @@ class Desktop:
         )
         runtime = args.qq_runtime_dir or app_dir / "runtime" / "qq"
         self._qq_bridge = QQBridge(runtime, state)
-        self._files = {"wechat": {}, "qq": {}, "telegram": {}}
+        self._files = {
+            "wechat": {}, "qq": {}, "telegram": {}, "douyin": {},
+            "xiaohongshu": {},
+        }
         self._favorites = {}
         self._favorite_previews = {}
         self._lock = threading.Lock()
@@ -117,8 +136,6 @@ class Desktop:
         identity = root.stat()
         self._export_root = root
         try:
-            for platform in _EXPORT_PLATFORMS.values():
-                (root / platform).mkdir()
             yield
         finally:
             with self._lock:
@@ -273,6 +290,34 @@ class Desktop:
         temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         temp.replace(self._settings)
 
+    def _load_xhs_config(self):
+        """Remember the chosen adb/endpoint without binding a device at boot."""
+        try:
+            saved = json.loads(
+                self._xhs_device_settings.read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError, AttributeError, TypeError):
+            return
+        if not isinstance(saved, dict):
+            return
+        for key in self._xhs_config:
+            value = saved.get(key)
+            if isinstance(value, str) and len(value) <= 4096:
+                self._xhs_config[key] = value
+
+    def _save_xhs_config(self):
+        self._xhs_device_settings.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self._xhs_device_settings.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps(self._xhs_config, ensure_ascii=False, sort_keys=True),
+            encoding="utf-8",
+        )
+        temporary.replace(self._xhs_device_settings)
+
+    def _xhs_target_snapshot(self):
+        with self._xhs_device_lock:
+            return dict(self._xhs_target) if self._xhs_target else None
+
     def choose_folder(self):
         """通过原生窗口添加本地图片目录。"""
         import webview
@@ -316,6 +361,7 @@ class Desktop:
             return {"ok": True}
 
     def _close_douyin_window(self, *, clear_cookies=False):
+        window = self._douyin_window
         if window is None or window.events.closed.is_set():
             self._douyin_window = None
             return
@@ -339,6 +385,27 @@ class Desktop:
                 except Exception:
                     pass
 
+    @staticmethod
+    def _douyin_window_cookie(window):
+        if window is None or window.events.closed.is_set() or not window.events.loaded.is_set():
+            return ""
+        try:
+            url = urlsplit(str(window.get_current_url() or ""))
+            if url.scheme != "https" or url.hostname != "www.douyin.com" or url.port not in (None, 443):
+                return ""
+            cookies = window.get_cookies() or []
+        except Exception:
+            return ""
+        values = {}
+        for cookie in cookies:
+            for name, morsel in cookie.items():
+                domain = morsel["domain"].lstrip(".").lower()
+                if domain in {"douyin.com", "www.douyin.com"}:
+                    values[name] = morsel.coded_value
+        if not (values.get("sessionid") or values.get("sessionid_ss")):
+            return ""
+        return "; ".join(f"{name}={value}" for name, value in values.items())
+
     def douyin_login_status(self):
         """确认网页登录成功后关闭窗口，只向前端返回状态。"""
         with self._douyin_lock:
@@ -348,25 +415,9 @@ class Desktop:
             if window is None or window.events.closed.is_set():
                 self._douyin_window = None
                 return {"state": "idle"}
-            if not window.events.loaded.is_set():
-                return {"state": "waiting"}
-            try:
-                url = urlsplit(str(window.get_current_url() or ""))
-                if url.scheme != "https" or url.hostname != "www.douyin.com" or url.port not in (None, 443):
-                    return {"state": "waiting"}
-                cookies = window.get_cookies() or []
-            except Exception:
-                return {"state": "waiting"}
-
-        values = {}
-        for cookie in cookies:
-            for name, morsel in cookie.items():
-                domain = morsel["domain"].lstrip(".").lower()
-                if domain in {"douyin.com", "www.douyin.com"}:
-                    values[name] = morsel.coded_value
-        if not (values.get("sessionid") or values.get("sessionid_ss")):
+            cookie_header = self._douyin_window_cookie(window)
+        if not cookie_header:
             return {"state": "waiting"}
-        cookie_header = "; ".join(f"{name}={value}" for name, value in values.items())
         try:
             account_id = douyin_source.account_id(cookie_header)
         except StickerApiError:
@@ -391,6 +442,496 @@ class Desktop:
         if not cookie:
             return {"ok": False, "error": "douyin_login_required"}
         return self._import_external("douyin", "collection", cookie, account=account)
+
+    def open_douyin_import(self):
+        """Keep the official sign-in window available for collection verification."""
+        import webview
+
+        with self._douyin_lock:
+            window = self._douyin_import_window
+            if window is not None and not window.events.closed.is_set():
+                window.show()
+            else:
+                self._douyin_import_window = webview.create_window(
+                    "抖音 · 登录以核验收藏", url="https://www.douyin.com/",
+                    width=1050, height=780, min_size=(720, 560),
+                )
+            if self._douyin_import_window is None:
+                return {"ok": False, "error": "douyin_login_window_missing"}
+        return {"ok": True}
+
+    def prepare_douyin_import(self, ids):
+        """Copy selected originals to a user-owned folder. None generates test media."""
+        import webview
+
+        paths = None
+        if ids is not None:
+            if not isinstance(ids, list) or not ids or any(not isinstance(key, str) for key in ids):
+                return {"ok": False, "error": "请重新选择表情"}
+            with self._lock:
+                files = self._files["douyin"]
+                if any(key not in files for key in ids):
+                    return {"ok": False, "error": "请重新选择表情"}
+                if any(files[key].get("archive_only") for key in ids):
+                    return {"ok": False, "error": "telegram_sticker_unsupported"}
+                paths = [files[key]["path"] for key in dict.fromkeys(ids)]
+        selected = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+        if not selected:
+            return {"cancelled": True}
+        parent = Path(selected[0]).resolve()
+        if (not parent.is_dir() or (self._export_root is not None and parent.is_relative_to(self._export_root))
+                or parent.is_relative_to(self._pipeline.work_dir)):
+            return {"ok": False, "error": "douyin_prepare_folder_invalid"}
+
+        def run():
+            result = douyin_import.prepare(
+                parent, paths, should_stop=self._stop.is_set, on_progress=self._progress,
+            )
+            with self._douyin_lock:
+                if result["ok"]:
+                    self._douyin_batch = result["entries"]
+                    self._douyin_baseline = None
+            return result
+
+        return self._start("douyin_prepare", len(paths) if paths is not None else 2, run)
+
+    def check_douyin_import(self, before):
+        """Read the personal sticker panel before and after the user's addition."""
+        if type(before) is not bool:
+            return {"ok": False, "error": "source_invalid"}
+
+        def read_account():
+            with self._douyin_lock:
+                cookie = self._douyin_window_cookie(self._douyin_import_window)
+            if not cookie:
+                raise StickerApiError("douyin_login_required")
+            identity = douyin_source.account_id(cookie)
+            return cookie, sha256(identity.encode()).hexdigest()[:12]
+
+        def run():
+            with self._douyin_lock:
+                entries = self._douyin_batch
+                baseline = self._douyin_baseline
+            if not entries or (not before and baseline is None):
+                raise StickerApiError("douyin_baseline_required")
+            cookie, account = read_account()
+            if before:
+                refs = douyin_source.collection_refs(cookie, should_stop=self._stop.is_set)
+                known = {identifier for identifier, _ in refs if identifier}
+                result = {"ok": True, "account": account}
+            else:
+                baseline_account, known = baseline
+                if baseline_account != account:
+                    raise StickerApiError("target_account_changed")
+                result = douyin_import.verify(
+                    cookie, known, entries, should_stop=self._stop.is_set, on_progress=self._progress,
+                )
+            if self._stop.is_set():
+                return {"ok": False, "cancelled": True}
+            if read_account()[1] != account:
+                raise StickerApiError("target_account_changed")
+            if before:
+                with self._douyin_lock:
+                    self._douyin_baseline = (account, known)
+            return result
+
+        return self._start("douyin_baseline" if before else "douyin_verify", 0, run)
+
+    def xhs_device_status(self):
+        """Detect MuMu, restoring a saved choice or binding the sole online device."""
+        with self._xhs_device_lock:
+            config = dict(self._xhs_config)
+            selected = dict(self._xhs_target) if self._xhs_target else None
+        result = {"ok": True, "config": config, "selected": None, "devices": []}
+        try:
+            adb = xhs_device.find_adb(config["adb_path"] or None)
+            result["adb"] = adb
+            devices, endpoint = xhs_device.discover_devices(adb, config["endpoint"])
+            result["devices"] = devices
+            online = [item["serial"] for item in devices if item["state"] == "device"]
+            if selected is not None:
+                status = xhs_device.inspect_device(adb, selected["serial"], selected["endpoint"])
+                result["selected"] = {**selected, **status}
+            else:
+                saved = config["serial"]
+                serial = saved if saved in online else online[0] if len(online) == 1 else ""
+                if serial:
+                    label = config["account_label"] if serial == saved else ""
+                    bound = self.xhs_select_device(serial, adb, endpoint, label)
+                    if not bound["ok"]:
+                        raise StickerApiError(bound["error"])
+                    result.update(config=bound["config"], selected=bound["selected"])
+        except StickerApiError as error:
+            result.update(ok=False, error=str(error))
+        return result
+
+    def xhs_discover_devices(self, adb_path="", endpoint=""):
+        """Auto-detect adb.exe and optionally connect a local TCP endpoint."""
+        if not isinstance(adb_path, str) or not isinstance(endpoint, str):
+            return {"ok": False, "error": "xhs_endpoint_invalid"}
+        try:
+            adb = xhs_device.find_adb(adb_path or None)
+            endpoint = xhs_device.validate_endpoint(endpoint)
+            devices, used = xhs_device.discover_devices(adb, endpoint)
+        except StickerApiError as error:
+            return {"ok": False, "error": str(error)}
+        with self._xhs_device_lock:
+            if (adb, used or endpoint) != (self._xhs_config["adb_path"], self._xhs_config["endpoint"]):
+                self._xhs_config.update(serial="", account_label="")
+            self._xhs_config.update(adb_path=adb, endpoint=used or endpoint)
+            self._xhs_target = None
+            self._xhs_export_state = None
+            self._save_xhs_config()
+            config = dict(self._xhs_config)
+        return {
+            "ok": True,
+            "adb": adb,
+            "endpoint": used or endpoint,
+            "devices": devices,
+            "config": config,
+            "selected": None,
+        }
+
+    def xhs_select_device(self, serial, adb_path="", endpoint="", account_label=""):
+        """Bind one explicitly selected serial to the current import target."""
+        if not isinstance(serial, str) or not isinstance(account_label, str):
+            return {"ok": False, "error": "xhs_device_required"}
+        if len(account_label) > 64:
+            return {"ok": False, "error": "xhs_account_required"}
+        with self._xhs_device_lock:
+            config = dict(self._xhs_config)
+        try:
+            xhs_device.validate_serial(serial)
+            adb = xhs_device.find_adb(adb_path or config["adb_path"] or None)
+            endpoint = xhs_device.validate_endpoint(endpoint)
+            if not endpoint:
+                try:
+                    endpoint = xhs_device.validate_endpoint(serial)
+                except StickerApiError:
+                    endpoint = ""
+            if endpoint:
+                xhs_device.connect_endpoint(adb, endpoint)
+            devices, _ = xhs_device.discover_devices(
+                adb, endpoint, connect_common=False
+            )
+            match = [item for item in devices if item["serial"] == serial]
+            if not match:
+                raise StickerApiError("xhs_device_offline")
+            if match[0]["state"] != "device":
+                raise StickerApiError("xhs_device_offline")
+            status = xhs_device.inspect_device(adb, serial, endpoint)
+        except StickerApiError as error:
+            return {"ok": False, "error": str(error)}
+
+        try:
+            xml = ""
+            if status["foreground_package"] == xhs_profile.PACKAGE:
+                try:
+                    xml = xhs_device.dump_hierarchy(adb, serial)
+                except StickerApiError:
+                    pass
+            identity, source, shown = xhs_profile.account_identity(xml, account_label, device=serial)
+        except StickerApiError as error:
+            return {"ok": False, "error": str(error)}
+        target = {
+            **status,
+            "adb_path": adb,
+            "endpoint": endpoint,
+            "account_label": account_label.strip(),
+            "account_identity": identity,
+            "account_source": source,
+            "account_shown": shown,
+        }
+        with self._xhs_device_lock:
+            if (self._xhs_target is None or any(
+                target.get(key) != self._xhs_target.get(key)
+                for key in ("serial", "adb_path", "endpoint", "account_identity")
+            )):
+                self._xhs_export_state = None
+            self._xhs_target = target
+            self._xhs_config.update(
+                adb_path=adb, endpoint=endpoint, serial=serial,
+                account_label=account_label.strip(),
+            )
+            self._save_xhs_config()
+            config = dict(self._xhs_config)
+        return {"ok": True, "selected": target, "devices": devices, "config": config}
+
+    def xhs_identity(self):
+        """Read the selected device's app version, foreground package and account."""
+        target = self._xhs_target_snapshot()
+        if target is None:
+            return {"ok": False, "error": "xhs_device_required"}
+        try:
+            adb = target.get("adb_path") or xhs_device.find_adb()
+            status = xhs_device.inspect_device(
+                adb, target["serial"], target.get("endpoint", "")
+            )
+            xml = xhs_device.dump_hierarchy(adb, target["serial"])
+            identity, source, shown = xhs_profile.account_identity(
+                xml, target.get("account_label", ""), device=target["serial"]
+            )
+        except StickerApiError as error:
+            return {"ok": False, "error": str(error)}
+        return {
+            "ok": True,
+            **status,
+            "account": shown,
+            "account_identity": identity,
+            "account_source": source,
+            "account_matches": identity == target.get("account_identity"),
+            "app_running": status.get("foreground_package") == xhs_profile.PACKAGE,
+        }
+
+    def import_xhs(self, ids):
+        """Import selected library items into the bound MuMu Xiaohongshu app."""
+        with self._lock:
+            files = self._files["xiaohongshu"]
+            if not isinstance(ids, list) or not ids or any(
+                not isinstance(key, str) for key in ids
+            ):
+                return {"ok": False, "error": "请重新选择表情"}
+            keys = list(dict.fromkeys(ids))
+            if any(key not in files for key in keys):
+                return {"ok": False, "error": "请重新选择表情"}
+            if any(files[key].get("archive_only") for key in keys):
+                return {"ok": False, "error": "telegram_sticker_unsupported"}
+            paths = [files[key]["path"] for key in keys]
+        target = self._xhs_target_snapshot()
+        if target is None or not target.get("serial"):
+            return {"ok": False, "error": "xhs_device_required"}
+        if not target.get("account_identity"):
+            return {"ok": False, "error": "xhs_account_required"}
+        snapshot = {
+            "serial": target["serial"],
+            "adb_path": target.get("adb_path", ""),
+            "endpoint": target.get("endpoint", ""),
+            "account_label": target.get("account_label", ""),
+            "account_identity": target.get("account_identity"),
+            "account_source": target.get("account_source"),
+        }
+
+        def run():
+            def require_binding():
+                current = self._xhs_target_snapshot()
+                if current is None or any(current.get(key) != value for key, value in snapshot.items()):
+                    raise StickerApiError("target_device_changed")
+
+            require_binding()
+            adb = snapshot["adb_path"] or xhs_device.find_adb()
+            status = xhs_device.inspect_device(
+                adb, snapshot["serial"], snapshot["endpoint"]
+            )
+            xhs_profile.require_profile(
+                status["version"], (status["width"], status["height"]),
+                status.get("rotation"),
+            )
+            if status.get("foreground_package") != xhs_profile.PACKAGE:
+                raise StickerApiError("xhs_app_not_running")
+            transport = xhs_device.XhsTransport(adb, snapshot["serial"])
+            try:
+                expected_account = snapshot["account_identity"] if snapshot["account_source"] == "xml" else None
+
+                def check_account(xml):
+                    nonlocal expected_account
+                    identity, source, _ = xhs_profile.account_identity(
+                        xml, snapshot["account_label"], device=snapshot["serial"]
+                    )
+                    if source == "xml":
+                        if expected_account and identity != expected_account:
+                            raise StickerApiError("target_account_changed")
+                        expected_account = identity
+
+                check_account(transport.dump_xml())
+
+                def binding_check():
+                    require_binding()
+                    xhs_device.check_runtime(
+                        adb, snapshot["serial"], endpoint=snapshot["endpoint"]
+                    )
+                    check_account(transport.dump_xml())
+
+                return xhs_import.import_files(
+                    transport, paths,
+                    parent=self._pipeline.work_dir / "xhs-imports",
+                    account_label=snapshot["account_label"],
+                    account_identity=expected_account or snapshot["account_identity"],
+                    serial=snapshot["serial"],
+                    app_version=status["version"],
+                    device_status=status,
+                    should_stop=self._stop.is_set,
+                    on_progress=self._progress,
+                    binding_check=binding_check,
+                )
+            finally:
+                transport.close()
+
+        return self._start("xhs_import", len(paths), run)
+
+    def save_xhs_originals(self):
+        """Export only files this tool confirmed importing, with a manifest."""
+        import webview
+
+        parent = self._pipeline.work_dir / "xhs-imports"
+        items = xhs_import.load_confirmed_originals(parent)
+        if not items:
+            return {"ok": False, "error": "xhs_originals_empty"}
+        selected = self._window.create_file_dialog(
+            webview.FileDialog.SAVE,
+            save_filename="小红书已导入原件.zip",
+            file_types=("ZIP 压缩包 (*.zip)",),
+        )
+        if not selected:
+            return {"cancelled": True}
+        output = Path(selected[0]).resolve()
+        if (
+            output.suffix.lower() != ".zip"
+            or output.is_relative_to(self._pipeline.work_dir)
+            or (self._export_root is not None and output.is_relative_to(self._export_root))
+        ):
+            return {"ok": False, "error": "xhs_zip_path_invalid"}
+
+        def run():
+            with TemporaryDirectory(prefix="xhs-originals-", dir=output.parent) as directory:
+                temporary = Path(directory) / "originals.zip"
+                with ZipFile(temporary, "w") as archive:
+                    manifest = {
+                        "schemaVersion": 1,
+                        "platform": "xiaohongshu",
+                        "kind": "imported_originals",
+                        "createdAt": datetime.now(timezone.utc).isoformat(),
+                        "items": [],
+                    }
+                    for item in items:
+                        if self._stop.is_set():
+                            return {"ok": False, "status": "cancelled"}
+                        if item["path"].resolve() != item["path"] or not item["path"].is_file():
+                            raise StickerApiError("batch_file_changed")
+                        member = f"{item['token']}/{item['name']}"
+                        archive.write(item["path"], member)
+                        manifest["items"].append({
+                            "name": member,
+                            "sha256": item["sha256"],
+                            "format": item["format"],
+                            "frames": item["frames"],
+                            "accountLabel": item["accountLabel"],
+                            "accountIdentity": item["accountIdentity"],
+                            "serial": item["serial"],
+                            "status": item["status"],
+                        })
+                    archive.writestr(
+                        "manifest.json",
+                        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
+                    )
+                temporary.replace(output)
+            return {"ok": True, "done": len(items), "path": str(output)}
+
+        return self._start("xhs_originals", 0, run)
+
+    def xhs_export_baseline(self):
+        """Capture MediaStore before saving stickers from the Android app."""
+        target = self._xhs_target_snapshot()
+        if target is None:
+            return {"ok": False, "error": "xhs_device_required"}
+        try:
+            adb = target.get("adb_path") or xhs_device.find_adb()
+            status = xhs_device.inspect_device(adb, target["serial"], target.get("endpoint", ""))
+            xhs_profile.require_profile(status["version"], (status["width"], status["height"]), status.get("rotation"))
+            if status.get("foreground_package") != xhs_profile.PACKAGE:
+                raise StickerApiError("xhs_app_not_running")
+            xhs_profile.XmlPage(xhs_device.dump_hierarchy(adb, target["serial"])).unique(xhs_profile.PANEL)
+            before = xhs_device.indexed_media(adb, target["serial"])
+        except StickerApiError as error:
+            return {"ok": False, "error": str(error)}
+        with self._xhs_device_lock:
+            self._xhs_export_state = {"serial": target["serial"], "account_identity": target.get("account_identity"),
+                "before": before, "adb_path": adb, "endpoint": target.get("endpoint", "")}
+        return {"ok": True, "existing": len(before), "account": target.get("account_shown", "")}
+
+    def export_xhs_saved(self):
+        """Collect files newly saved to the selected device and write a ZIP."""
+        import webview
+
+        with self._xhs_device_lock:
+            baseline = getattr(self, "_xhs_export_state", None)
+        target = self._xhs_target_snapshot()
+        if not baseline or not target:
+            return {"ok": False, "error": "xhs_export_baseline_required"}
+        if target["serial"] != baseline["serial"]:
+            return {"ok": False, "error": "target_device_changed"}
+        selected = self._window.create_file_dialog(
+            webview.FileDialog.SAVE,
+            save_filename="小红书设备表情.zip",
+            file_types=("ZIP 压缩包 (*.zip)",),
+        )
+        if not selected:
+            return {"cancelled": True}
+        output = Path(selected[0]).resolve()
+        if (
+            output.suffix.lower() != ".zip"
+            or output.is_relative_to(self._pipeline.work_dir)
+            or (self._export_root is not None and output.is_relative_to(self._export_root))
+        ):
+            return {"ok": False, "error": "xhs_zip_path_invalid"}
+        try:
+            current = xhs_device.indexed_media(baseline["adb_path"], target["serial"])
+        except StickerApiError as error:
+            return {"ok": False, "error": str(error)}
+        candidates = sorted(path for path in current - baseline["before"]
+                            if path.startswith(("/sdcard/DCIM/", "/sdcard/Pictures/")))
+        if not candidates:
+            return {"ok": False, "error": "xhs_export_no_new_media"}
+        serial, adb = target["serial"], baseline["adb_path"]
+
+        def run():
+            entries, failures, seen = [], [], set()
+            with TemporaryDirectory(prefix="xhs-device-", dir=output.parent) as temporary:
+                folder = Path(temporary) / "files"
+                folder.mkdir()
+                for index, remote in enumerate(candidates, 1):
+                    if self._stop.is_set():
+                        break
+                    staging = Path(temporary) / f"{index:04d}.bin"
+                    try:
+                        xhs_device.pull_media(adb, serial, remote, staging)
+                        data = staging.read_bytes()
+                        extension = qq_source.image_format(data[:16])
+                        if extension not in external_source.IMAGE_EXTENSIONS:
+                            raise StickerApiError("source_image_unsupported")
+                        digest = sha256(data).hexdigest()
+                        if digest in seen:
+                            continue
+                        seen.add(digest)
+                        with Image.open(io.BytesIO(data)) as image:
+                            frames = image.n_frames if getattr(image, "is_animated", False) else 1
+                            image.verify()
+                        name = f"{len(entries) + 1:04d}{extension}"
+                        (folder / name).write_bytes(data)
+                        entries.append({"order": len(entries) + 1, "name": name, "sourcePath": remote,
+                            "sha256": digest, "format": extension[1:], "frames": frames, "size": len(data)})
+                    except (OSError, ValueError, Image.DecompressionBombError, StickerApiError) as error:
+                        failures.append({"index": index, "sourcePath": remote, "error": str(error)})
+                    self._progress(index, len(entries), {"total": len(candidates)})
+                manifest = {"schemaVersion": 1, "platform": "xiaohongshu", "kind": "device_saved_media",
+                    "serial": serial, "accountIdentity": baseline["account_identity"],
+                    "createdAt": datetime.now(timezone.utc).isoformat(),
+                    "coverage": "仅含本轮保存到设备相册的新文件，不代表全部收藏",
+                    "items": entries, "failures": failures}
+                (folder / "manifest.json").write_text(
+                    json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+                if not entries:
+                    raise StickerApiError("xhs_export_no_new_media")
+                temporary_zip = Path(temporary) / "export.zip"
+                with ZipFile(temporary_zip, "w") as archive:
+                    for item in sorted(folder.iterdir()):
+                        archive.write(item, item.name)
+                temporary_zip.replace(output)
+            with self._xhs_device_lock:
+                if self._xhs_export_state is baseline:
+                    self._xhs_export_state = None
+            return {"ok": True, "done": len(entries), "failed": failures, "path": str(output)}
+
+        return self._start("xhs_export", len(candidates), run)
 
     def import_external(self, source, mode, secret=""):
         """读取外部表情并加入临时表情库。"""
@@ -418,10 +959,7 @@ class Desktop:
             if mode == "folder":
                 selected = self._window.create_file_dialog(webview.FileDialog.FOLDER)
             else:
-                file_type = (
-                    "小红书私信备份 (*.zip)" if source == "xiaohongshu"
-                    else "图片和 ZIP (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.zip)"
-                )
+                file_type = "图片和 ZIP (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.zip)"
                 selected = self._window.create_file_dialog(
                     webview.FileDialog.OPEN, allow_multiple=True,
                     file_types=(file_type,),
@@ -430,18 +968,24 @@ class Desktop:
                 return {"cancelled": True}
             paths = tuple(Path(path).resolve() for path in selected)
 
+        return self._collect_external(
+            source, paths=paths, cookie=cookie, account=account,
+            passcode=secret if mode == "desktop_packs" else "",
+        )
+
+    def _collect_external(self, source, *, paths=(), cookie="", account="", passcode=""):
         def run():
             output = self._export_root / _EXTERNAL_DIR / source
-            if account and source == "douyin" and mode == "collection":
+            if account and source == "douyin" and cookie:
                 output /= f"账号-{account}"
-            if mode == "desktop_packs":
+            if source == "telegram":
                 output = telegram_source.ordered_destination(output)
             if output.resolve() != output:
                 raise StickerApiError("source_write_failed")
-            if mode == "desktop_packs":
+            if source == "telegram":
                 with self._scan_lock:
                     return telegram_source.export_installed_packs(
-                        output, passcode=secret, should_stop=self._stop.is_set,
+                        output, passcode=passcode, should_stop=self._stop.is_set,
                         on_progress=self._progress,
                     )
             result = external_source.collect(
@@ -468,23 +1012,27 @@ class Desktop:
         if ordered is None:
             return {"ok": False, "error": "telegram_pack_not_found"}
 
+        members = [(path, f"{ordered['positions'][path.name]:05}-{path.name}")
+                   for path in ordered["images"]]
+        if not members:
+            return {"ok": False, "error": "telegram_pack_no_files"}
+        return self._save_sticker_zip("save_telegram_pack", f"{source.name}.zip", members,
+                                      "telegram_zip_path_invalid")
+
+    def _save_sticker_zip(self, kind, filename, members, invalid_path):
         import webview
 
         selected = self._window.create_file_dialog(
-            webview.FileDialog.SAVE, save_filename=f"{source.name}.zip",
+            webview.FileDialog.SAVE, save_filename=filename,
             file_types=("ZIP 压缩包 (*.zip)",),
         )
         if not selected:
             return {"cancelled": True}
         output = Path(selected[0]).resolve()
-        if output.suffix.lower() != ".zip" or output.is_relative_to(root):
-            return {"ok": False, "error": "telegram_zip_path_invalid"}
+        if output.suffix.lower() != ".zip" or output.is_relative_to(self._export_root):
+            return {"ok": False, "error": invalid_path}
 
         def run():
-            members = [(path, f"{ordered['positions'][path.name]:05}-{path.name}")
-                       for path in ordered["images"]]
-            if not members:
-                raise StickerApiError("telegram_pack_no_files")
             with TemporaryDirectory(prefix="stickers-", dir=output.parent) as directory:
                 temporary = Path(directory) / "pack.zip"
                 with ZipFile(temporary, "w") as archive:
@@ -497,7 +1045,7 @@ class Desktop:
                 temporary.replace(output)
             return {"ok": True, "done": len(members), "path": str(output)}
 
-        return self._start("save_telegram_pack", 0, run)
+        return self._start(kind, 0, run)
 
     def login_qq(self, start=False, known_qr=None):
         try:
@@ -550,13 +1098,18 @@ class Desktop:
         except (OSError, StickerApiError, ValueError) as error:
             return {"ok": False, "error": str(error)}
 
-    def _export_path(self, platform, folder, account):
+    def _export_path(self, platform, folder):
         path = self._export_root / _EXPORT_PLATFORMS[platform] / folder
         if path.resolve() != path:
             raise OSError(f"无法写入导出目录：{path}")
+        return path
+
+    def _export_result(self, result, path, account, paths_key):
+        if not result[paths_key]:
+            return result
         with self._lock:
             self._export_accounts[path] = account
-        return path
+        return {**result, "folder": str(path), "account": account}
 
     def _qq_account(self):
         session = self._qq_bridge.connection()
@@ -574,7 +1127,7 @@ class Desktop:
         return self._pipeline.work_dir / "qq-imports" / (account or self._qq_account())
 
     def _imported_paths(self, target, files):
-        if target == "telegram":
+        if target in {"telegram", "douyin"}:
             return set()
         try:
             if target == "qq":
@@ -622,14 +1175,14 @@ class Desktop:
                     (username or client.journal_namespace).encode()
                 ).hexdigest()[:16]
             )
-            path = self._export_path("wechat", account, username)
+            path = self._export_path("wechat", account)
             result = wechat_source.export_saved(
                 client,
                 path,
                 should_stop=self._stop.is_set,
                 on_progress=self._progress,
             )
-            return {**result, "folder": str(path), "account": username}
+            return self._export_result(result, path, username, "files")
 
         return self._start("export_wechat", 0, run)
 
@@ -646,12 +1199,12 @@ class Desktop:
             scan_folders = []
             telegram_ordered = {}
             if root is not None:
-                sections[root] = {"path": str(root), "name": "导出", "depth": 0, "count": 0}
                 for platform, name in _EXPORT_PLATFORMS.items():
                     parent = root / name
-                    sections[parent] = {"path": str(parent), "name": name, "depth": 1, "count": 0}
                     for folder, account in export_accounts.items():
                         if folder.parent == parent and folder.is_dir():
+                            sections.setdefault(root, {"path": str(root), "name": "导出", "depth": 0, "count": 0})
+                            sections.setdefault(parent, {"path": str(parent), "name": name, "depth": 1, "count": 0})
                             sections[folder] = {
                                 "path": str(folder), "name": account or folder.name,
                                 "depth": 2, "count": 0, "platform": platform,
@@ -928,7 +1481,7 @@ class Desktop:
 
         def run():
             account = self._qq_account()
-            output = self._export_path("qq", account, account)
+            output = self._export_path("qq", account)
             result = qq_bridge.export_favorites(
                 self._qq_bridge,
                 account,
@@ -936,7 +1489,7 @@ class Desktop:
                 should_stop=self._stop.is_set,
                 on_progress=self._progress,
             )
-            return {**result, "folder": str(output), "account": account}
+            return self._export_result(result, output, account, "paths")
 
         return self._start("export", 0, run)
 
@@ -1065,6 +1618,10 @@ class Desktop:
     def _close(self):
         self.stop()
         self.cancel_douyin_login()
+        with self._douyin_lock:
+            window, self._douyin_import_window = self._douyin_import_window, None
+        if window is not None and not window.events.closed.is_set():
+            window.destroy()
 
 
 def _desktop_html():

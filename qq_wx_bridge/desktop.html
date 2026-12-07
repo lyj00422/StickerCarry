@@ -55,7 +55,7 @@
 
       <section class="source" aria-label="收藏来源">
         <button id="export" type="button">导出 QQ 收藏</button>
-        <button id="change-douyin-account" class="quiet" type="button" hidden>切换抖音账号</button>
+        <button id="change-source-account" class="quiet" type="button" hidden>切换来源账号</button>
         <button id="save-telegram-pack" type="button" hidden>保存表情包 ZIP</button>
       </section>
 
@@ -72,7 +72,6 @@
     <section id="library" aria-labelledby="folder-title">
       <header class="library-toolbar">
         <h1 id="folder-title" class="ellipsis" tabindex="-1">选择文件夹</h1>
-        <button id="qq-account" class="quiet account-chip" type="button">QQ 未连接</button>
         <button id="manage-favorites" type="button">管理微信收藏</button>
         <div class="library-tools">
           <div id="import-filter" class="segmented" role="group" aria-label="筛选导入状态">
@@ -132,14 +131,6 @@
     </section>
 
     <div class="account-status" role="group" aria-label="迁移账号">
-      <button id="source-connect" class="session role-source quiet" type="button" disabled>
-        <span class="session-label" role="status">
-          <span id="source-role" class="session-role">导出</span>
-          <span id="source-platform" class="session-name">QQ</span>
-          <span id="source-session" class="session-state" data-state="checking">未连接</span>
-        </span>
-        <span class="session-chevron" aria-hidden="true">›</span>
-      </button>
       <button id="target-connect" class="session role-target quiet" type="button" disabled>
         <span class="session-label" role="status">
           <span id="target-role" class="session-role">导入</span>
@@ -148,6 +139,9 @@
         </span>
         <span class="session-chevron" aria-hidden="true">›</span>
       </button>
+      <button id="douyin-target-settings" class="quiet" type="button" hidden>抖音导入助手</button>
+      <button id="xhs-target-settings" class="quiet" type="button" aria-haspopup="dialog" hidden>连接 MuMu</button>
+      <button id="xhs-open-export" class="quiet" type="button" aria-haspopup="dialog" hidden>小红书导出</button>
       <div id="telegram-target-settings" class="telegram-target-settings role-target" hidden>
         <div class="session-label">
           <span class="session-role">导入</span>
@@ -159,11 +153,76 @@
         </div>
         <input id="telegram-target-token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 Bot Token">
       </div>
-      <div id="platform-sessions" hidden aria-hidden="true">
-        <button id="qq-connect" type="button" disabled><span id="qq-session">检查中</span></button>
-        <button id="wechat-connect" type="button" disabled><span id="wechat-session">检查中</span></button>
-      </div>
     </div>
+    <dialog id="douyin-import-dialog" aria-labelledby="douyin-import-title">
+      <h2 id="douyin-import-title">抖音导入助手</h2>
+      <div class="source-form">
+        <p>准备好原图后，把文件复制到手机相册。如果手机抖音的收藏面板提供「从相册添加」，用同一账号选图并确认。</p>
+        <p>电脑扫码后可在添加前后读取收藏，核对本批表情。</p>
+        <button id="douyin-open-web" type="button">扫码登录抖音以核验收藏</button>
+        <button id="douyin-samples" type="button">准备测试 PNG 和 GIF</button>
+        <label id="douyin-folder-label" for="douyin-folder" hidden>本批原图保存位置</label>
+        <input id="douyin-folder" readonly hidden>
+        <button id="douyin-baseline" type="button" disabled>读取添加前的收藏</button>
+        <button id="douyin-verify" type="button" disabled>添加后核验收藏</button>
+        <p id="douyin-import-status" role="status"></p>
+      </div>
+      <form class="account-dialog-actions" method="dialog"><button class="quiet" type="submit">关闭</button></form>
+    </dialog>
+    <dialog id="xhs-device-dialog" aria-labelledby="xhs-device-title">
+      <h2 id="xhs-device-title">导入到小红书</h2>
+      <ol class="field-steps">
+        <li>下载安装并启动 MuMu 模拟器。</li>
+        <li>在 MuMu 里下载小红书 App，登录要导入表情的账号，并保持小红书在前台。</li>
+      </ol>
+      <div class="source-form">
+        <p id="xhs-device-status" class="xhs-feedback" role="status"></p>
+        <button id="xhs-discover" class="primary" type="button">检测 MuMu</button>
+        <button id="xhs-open-manual" type="button" hidden>手动导入</button>
+      </div>
+      <form class="account-dialog-actions" method="dialog"><button class="quiet" type="submit">关闭</button></form>
+    </dialog>
+    <dialog id="xhs-manual-dialog" aria-labelledby="xhs-manual-title">
+      <h2 id="xhs-manual-title">手动连接 MuMu</h2>
+      <div class="source-form">
+        <div class="xhs-field-label">
+          <label for="xhs-adb-path">MuMu 的 adb.exe 完整路径（必填）</label>
+          <button class="xhs-help-button" type="button" data-help-title="什么是 adb.exe 路径？"
+                  data-help="adb.exe 是 MuMu 连接安卓设备用的程序。请在资源管理器中找到 MuMu 安装目录下的 shell\\adb.exe，再复制文件完整路径。" aria-label="什么是 adb.exe 路径？">i</button>
+        </div>
+        <input id="xhs-adb-path" autocomplete="off" spellcheck="false" required placeholder="例如 D:\\MuMu\\shell\\adb.exe">
+        <div class="xhs-field-label">
+          <label for="xhs-endpoint">本机 ADB 地址（不知道时留空）</label>
+          <button class="xhs-help-button" type="button" data-help-title="什么是本机 ADB 地址？"
+                  data-help="这是本机 IP 和端口，例如 127.0.0.1:16384。不知道 MuMu 端口时留空；程序会先查该 ADB 已连接的设备，没有设备时再尝试常用端口。" aria-label="什么是本机 ADB 地址？">i</button>
+        </div>
+        <input id="xhs-endpoint" autocomplete="off" spellcheck="false" placeholder="选填；不知道端口时留空">
+        <button id="xhs-find-devices" type="button" disabled>查找设备</button>
+        <div id="xhs-device-picker" hidden>
+          <label for="xhs-device">检测到的设备</label>
+          <select id="xhs-device"><option value="">选择要导入的设备</option></select>
+        </div>
+        <p id="xhs-manual-status" class="xhs-feedback" role="status"></p>
+        <button id="xhs-select-device" class="primary" type="button" disabled>连接所选设备</button>
+      </div>
+      <div class="account-dialog-actions"><button id="xhs-back-to-setup" class="quiet" type="button">返回检测</button></div>
+    </dialog>
+    <dialog id="xhs-help-dialog" aria-labelledby="xhs-help-title">
+      <h2 id="xhs-help-title"></h2>
+      <p id="xhs-help-text"></p>
+      <form class="account-dialog-actions" method="dialog"><button class="quiet" type="submit">关闭</button></form>
+    </dialog>
+    <dialog id="xhs-export-dialog" aria-labelledby="xhs-export-title">
+      <h2 id="xhs-export-title">小红书导出</h2>
+      <div class="source-form">
+        <p id="xhs-export-hint">从 MuMu 收集表情前，请先连接设备并打开「已添加的表情」面板。</p>
+        <button id="xhs-export-baseline" type="button" disabled>记录相册，开始导出</button>
+        <p id="xhs-export-status" class="xhs-feedback" role="status"></p>
+        <button id="xhs-export-collect" type="button" disabled>收集刚保存的表情</button>
+        <button id="xhs-save-originals" class="quiet" type="button">保存本工具导入原件 ZIP</button>
+      </div>
+      <form class="account-dialog-actions" method="dialog"><button class="quiet" type="submit">关闭</button></form>
+    </dialog>
     <dialog id="source-dialog" aria-labelledby="source-dialog-title">
       <h2 id="source-dialog-title">添加表情来源</h2>
       <div class="source-form">
@@ -171,7 +230,6 @@
         <select id="external-source">
           <option value="qq" hidden>QQ 收藏</option>
           <option value="wechat" hidden>微信收藏</option>
-          <option value="xiaohongshu">小红书私信表情</option>
           <option value="telegram">Telegram 表情包</option>
           <option value="local">本地表情文件</option>
         </select>

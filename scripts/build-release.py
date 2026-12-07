@@ -24,6 +24,8 @@ PYTHON_METADATA = {
     "tgcrypto": False,
     "pywebview": True,
     "qqwx_native": False,
+    "uiautomator2": False,
+    "adbutils": False,
 }
 
 
@@ -93,7 +95,7 @@ def build_release(node_zip, installer, staging, version):
         arg
         for name in (
             "desktop.html", "desktop.css", "desktop.js", "platform-icons.svg",
-            "app-icon.svg", "app-icon.ico", "telegram-stickers-guide.png",
+            "app-icon.svg", "app-icon.ico", "telegram-stickers-guide.png", "xhs-favorites.js",
         )
         for arg in ("--add-data", f"{ROOT / 'qq_wx_bridge' / name};qq_wx_bridge")
     ]
@@ -128,6 +130,10 @@ def build_release(node_zip, installer, staging, version):
             "_qqwx_native",
             "--collect-all",
             "curl_cffi",
+            "--collect-all",
+            "uiautomator2",
+            "--collect-all",
+            "adbutils",
             "--hidden-import",
             "webview.platforms.winforms",
             "--hidden-import",

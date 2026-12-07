@@ -10,6 +10,15 @@ const previewCache = new Map();
 const folderButtons = new Map();
 const cardButtons = new Map();
 const sessions = { wechat: { state: 'checking' }, qq: { state: 'checking' } };
+const webSources = {
+  douyin: { open: 'open_douyin_login', status: 'douyin_login_status', read: 'start_douyin_collection' },
+};
+const webSessions = { douyin: {state: 'idle'} };
+let xhsState = {state: 'idle'};
+let xhsRequest = null;
+let xhsDetectionAttempted = false;
+let xhsExportSerial = null;
+let xhsReadingBaseline = false;
 
 const platforms = {
   wechat: { short: 'WX', name: '微信', exportLabel: '导出微信收藏' },
@@ -23,15 +32,18 @@ const routes = {
   'to-qq': { source: 'wechat', target: 'qq' },
   'qq-to-qq': { source: 'qq', target: 'qq' },
   'wechat-to-wechat': { source: 'wechat', target: 'wechat' },
+  'telegram-to-telegram': { source: 'telegram', target: 'telegram' },
   'qq-to-telegram': { source: 'qq', target: 'telegram' },
   'wechat-to-telegram': { source: 'wechat', target: 'telegram' },
   'telegram-to-qq': { source: 'telegram', target: 'qq' },
   'telegram-to-wechat': { source: 'telegram', target: 'wechat' },
+  'wechat-to-douyin': { source: 'wechat', target: 'douyin' },
+  'qq-to-douyin': { source: 'qq', target: 'douyin' },
+  'telegram-to-douyin': { source: 'telegram', target: 'douyin' },
 };
-for (const source of ['douyin', 'xiaohongshu']) {
-  for (const target of ['qq', 'wechat', 'telegram']) {
-    routes[`${source}-to-${target}`] = { source, target };
-  }
+for (const target of ['qq', 'wechat', 'telegram']) {
+  routes[`douyin-to-${target}`] = { source: 'douyin', target };
+  routes[`${target}-to-xiaohongshu`] = { source: target, target: 'xiaohongshu' };
 }
 const emptyLibrary = () => ({ folders: [], items: [] });
 let library = emptyLibrary();
@@ -60,9 +72,8 @@ let libraryRequest = 0;
 let previewGeneration = 0;
 let loginGeneration = 0;
 let loginIntent = null;
-let douyinReady = false;
-let douyinAccount = '';
-let douyinStatusBusy = false;
+let webLoginGeneration = 0;
+let switchingSource = false;
 
 const loginMessages = {
   idle: '等待登录', preparing: '正在准备 QQ 运行文件，首次使用可能需要下载…',
@@ -123,8 +134,41 @@ const errorMessages = {
   douyin_login_window_missing: '请先打开抖音登录窗口。',
   douyin_collection_unavailable: '抖音暂未返回收藏表情列表，可改用已导出的文件。',
   douyin_image_unavailable: '抖音表情原件下载失败。',
-  xhs_backup_invalid: '无法识别小红书私信备份，请选择完整的 ZIP 或备份文件夹。',
-  xhs_sticker_not_saved: '这个表情的附件未保存在小红书私信备份中。',
+  douyin_prepare_folder_invalid: '请选择应用工作目录和临时导出目录以外的位置。',
+  douyin_prepare_failed: '无法读取原图或写入抖音导入目录。',
+  douyin_baseline_required: '请先准备原图，并在添加前读取一次收藏。',
+  xhs_adb_not_found: '没有检测到 MuMu。请安装并启动 MuMu，再在模拟器中登录小红书；也可以在手动设置里指定 adb.exe。',
+  xhs_adb_failed: 'adb 命令执行失败，请确认 adb 路径和 MuMu 连接。',
+  xhs_endpoint_invalid: 'MuMu ADB 地址只接受本机 localhost:端口。',
+  xhs_device_required: '请先在设备列表中选择一个 MuMu 设备。',
+  xhs_device_offline: 'MuMu 设备离线或未授权，请启动模拟器并确认 adb 调试。',
+  xhs_app_not_installed: '选中的设备没有安装小红书官方 App。',
+  xhs_app_not_running: '请先把小红书切换到前台，并打开「已添加的表情」面板。',
+  xhs_version_unsupported: '当前小红书版本尚未适配，仍可尝试自动导入。',
+  xhs_orientation_unsupported: '无法读取模拟器方向，仍可尝试自动导入。',
+  xhs_aspect_unsupported: '无法读取模拟器比例，仍可尝试自动导入。',
+  xhs_display_unknown: '无法读取 MuMu 屏幕尺寸，请重新连接设备。',
+  xhs_page_mismatch: '当前页面不符合预期。请确认小红书停在「已添加的表情」面板，然后重试。',
+  xhs_plus_screenshot_invalid: '加号截图校验失败，请确认面板已完全加载。',
+  xhs_album_missing: '相册列表中找不到本批专用相册。',
+  xhs_image_ambiguous: '相册中有多张可选图片，无法确定唯一目标，任务已暂停。',
+  xhs_media_unconfirmed: '图片尚未被系统媒体库确认可见，任务已暂停。',
+  xhs_submission_unconfirmed: '已点击「添加」但无法确认是否成功，任务已暂停；请先在模拟器检查，不要直接重复提交。',
+  xhs_account_required: '无法绑定小红书设备，请重新检测 MuMu。',
+  xhs_automation_unavailable: '无法启动安卓 UI 自动化，请检查 uiautomator2/adb 连接。',
+  xhs_staging_invalid: '小红书导入暂存路径不安全或格式无效。',
+  xhs_staging_exists: '本次导入目录已存在，请重新开始。',
+  xhs_no_importable_files: '没有可导入的图片文件。',
+  xhs_manifest_invalid: '小红书导入清单无效。',
+  xhs_originals_empty: '还没有已确认导入的原件可保存。',
+  xhs_zip_path_invalid: '请选择应用工作目录和临时导出目录以外的 ZIP 位置。',
+  target_device_changed: '目标设备已变化，任务已停止。',
+  xhs_window_unavailable: '小红书设备连接暂时不可用，请重试。',
+  xhs_window_required: '小红书设备连接已关闭，请重新连接。',
+  xhs_sticker_unavailable: '无法读取设备上保存的表情文件。',
+  xhs_export_baseline_required: '请先记录设备相册基线，再从小红书收藏面板保存表情。',
+  xhs_export_no_new_media: '没有检测到基线之后新保存到 DCIM/Pictures 的图片。',
+  xhs_export_path_invalid: '设备导出的文件路径不在允许的相册目录中。',
   qq_add_rejected: 'QQ 拒绝收藏这张图片', qq_add_unconfirmed: '收藏列表尚未确认写入，任务已暂停',
   qq_list_failed: '读取 QQ 收藏列表失败', qq_timeout: '等待 QQ 响应超时',
   qq_export_image_unavailable: '下载 QQ 收藏原图失败，可以重新导出重试。',
@@ -209,7 +253,7 @@ function isExternal() {
 
 function targetLogin() {
   const session = sessions[target];
-  return session.state === 'succeeded' ? session.account : null;
+  return session?.state === 'succeeded' ? session.account : null;
 }
 
 function sourceAccount() {
@@ -217,61 +261,87 @@ function sourceAccount() {
 }
 
 function pendingImports() {
-  const scoped = isAccountTransfer() || ((isExternal() || target === 'telegram') && folder);
+  const scoped = isAccountTransfer() || ((isExternal() || ['telegram', 'douyin', 'xiaohongshu'].includes(target)) && folder);
   return library.items.filter(item => !item.imported && !item.archive_only && (!scoped || item.folders.includes(folder)));
 }
 
-function renderConnection(platform) {
-  const session = sessions[platform];
-  const app = platforms[platform].short;
-  const label = connectionLabels[session.state] || '未连接';
-  const account = session.state === 'succeeded' ? session.account : '';
-  const button = el(`${platform}-connect`);
-  const state = el(`${platform}-session`);
-  setText(state.id, label);
-  state.dataset.state = session.state;
-  const name = `${app} ${label}${account ? ` · ${account}` : ''}`;
-  button.setAttribute('aria-label', name);
+function renderTargetConnection() {
+  const button = el('target-connect');
+  const session = sessions[target];
+  button.hidden = !session;
+  el('telegram-target-settings').hidden = target !== 'telegram';
+  const douyin = el('douyin-target-settings');
+  douyin.hidden = target !== 'douyin';
+  douyin.disabled = busy;
+  const xhs = el('xhs-target-settings');
+  xhs.hidden = target !== 'xiaohongshu';
+  xhs.disabled = busy;
+  el('xhs-open-export').hidden = xhs.hidden;
+  el('xhs-open-export').disabled = busy || Boolean(xhsRequest);
+  if (target === 'xiaohongshu') {
+    const labels = {
+      checking: '正在检测 MuMu…',
+      ready: `小红书 · ${xhsState.version}`,
+      background: '请在 MuMu 中打开小红书',
+    };
+    setText(xhs.id, labels[xhsState.state] || '连接 MuMu');
+  }
+  if (!session) return;
+  const platform = platforms[target].name;
+  const state = el('target-session');
+  const source = isAccountTransfer() ? sourceAccount() : null;
+  const sameAccount = Boolean(source && session.state === 'succeeded' && session.account === source);
+  const status = sameAccount ? '待切换' : connectionLabels[session.state] || '未连接';
+  const account = session.state === 'succeeded' && session.account ? ` · ${session.account}` : '';
+  setText('target-platform', platform);
+  setText(state.id, status + account);
+  state.dataset.state = sameAccount ? 'awaiting_approval' : session.state;
+  button.disabled = busy || favoritesLoading || switchingSource;
+  const name = `导入 · ${platform} ${status}${account}`;
   button.title = session.code ? `${name}\n${describe(session.code)}` : name;
-  renderRoleConnections();
+  button.setAttribute('aria-label', name);
 }
 
-function renderRoleConnections() {
-  const routeInfo = routes[route];
-  if (!routeInfo) return;
-  const roles = [
-    { id: 'source', platform: routeInfo.source, label: '导出' },
-    { id: 'target', platform: routeInfo.target, label: '导入' },
-  ];
-  for (const role of roles) {
-    const button = el(`${role.id}-connect`);
-    const platform = platforms[role.platform];
-    const roleLabel = el(`${role.id}-role`);
-    const platformLabel = el(`${role.id}-platform`);
-    const state = el(`${role.id}-session`);
-    setText(roleLabel.id, role.label);
-    setText(platformLabel.id, platform.name);
-    if (!Object.hasOwn(sessions, role.platform)) {
-      button.hidden = true;
-      continue;
-    }
-    button.hidden = false;
-    const session = sessions[role.platform];
-    const status = connectionLabels[session.state] || '未连接';
-    const account = session.state === 'succeeded' ? ` · ${session.account || ''}` : '';
-    setText(state.id, status + account);
-    state.dataset.state = session.state;
-    button.disabled = busy || favoritesLoading;
-    const name = `${role.label} · ${platform.name} ${status}${account}`;
-    button.title = session.code ? `${name}\n${describe(session.code)}` : name;
-    button.setAttribute('aria-label', name);
+function renderXhsDevices(devices, serial) {
+  const select = el('xhs-device');
+  const previous = select.value;
+  select.replaceChildren(new Option('选择要导入的设备', ''));
+  for (const device of devices) {
+    const option = new Option(`${device.serial} · ${device.state}${device.model ? ` · ${device.model}` : ''}`, device.serial);
+    option.disabled = device.state !== 'device';
+    select.append(option);
   }
+  select.value = serial || previous;
+  if (select.selectedOptions[0]?.disabled) select.value = '';
+  el('xhs-device-picker').hidden = devices.length === 0;
+}
+
+function renderSourceActions() {
+  const source = routes[route].source;
+  const platform = platforms[source];
+  const webSession = webSessions[source];
+  const session = webSession || sessions[source];
+  const ready = session?.state === (webSession ? 'ready' : 'succeeded') && Boolean(session?.account);
+  let label = '读取 Telegram 贴纸';
+  if (session) {
+    const app = source === 'qq' ? ' QQ ' : platform.name;
+    const exportLabel = platform.exportLabel || `读取${app}收藏`;
+    label = ready ? `${exportLabel} · ${session.account}` : `登录${app}账号`;
+    if (!ready && webSession?.state === 'waiting') label = `等待${app}登录…`;
+  }
+  setText('export', label);
+  el('export').classList.toggle('source-ready', ready);
+  const change = el('change-source-account');
+  change.hidden = !ready;
+  change.disabled = switchingSource || busy || loading || managing;
+  setText(change.id, source === 'qq' ? '切换 QQ 账号' : `切换${platform.name}账号`);
 }
 
 function updateConnection(platform, status) {
   const previous = sessions[platform];
   sessions[platform] = { state: status.state, code: status.code, account: status.account };
-  renderConnection(platform);
+  renderTargetConnection();
+  renderSourceActions();
   if (!el('workspace').hidden && (isAccountTransfer() || isExternal()) && platform === target) updateControls();
   return platform === target && previous.account !== status.account;
 }
@@ -308,12 +378,16 @@ function invalidateNavigation() {
   ++navigation;
   ++previewGeneration;
   ++loginGeneration;
+  ++webLoginGeneration;
   loginIntent = null;
+  for (const session of Object.values(webSessions)) {
+    if (session.state === 'waiting') session.state = 'idle';
+  }
   el('telegram-target-token').value = '';
 }
 
 function enterAccountTransfer(platform) {
-  openDirection(platform === 'qq' ? 'qq-to-qq' : 'wechat-to-wechat');
+  openDirection(`${platform}-to-${platform}`);
 }
 
 function openDirection(id, focus = el('folder-title')) {
@@ -322,6 +396,7 @@ function openDirection(id, focus = el('folder-title')) {
   const { source, target: platform } = routes[id];
   route = id;
   target = platform;
+  if (platform === 'xiaohongshu') xhsState = {state: 'idle'};
   setFilter('all');
   library = emptyLibrary();
   folder = null;
@@ -334,39 +409,29 @@ function openDirection(id, focus = el('folder-title')) {
   const accountTransfer = isAccountTransfer();
   const external = isExternal();
   const publishing = platform === 'telegram';
-  el('telegram-target-settings').hidden = !publishing;
+  const assisted = platform === 'douyin';
+  const emulator = platform === 'xiaohongshu';
   const sourceName = platforms[source].short;
   setText('route-source', sourceName);
   setText('route-target', platforms[platform].short);
   el('route-source').dataset.platform = source;
   el('route-target').dataset.platform = platform;
-  const directionAction = accountTransfer || external || publishing ? '返回迁移方向' : '切换导入方向';
+  const directionAction = accountTransfer || external || publishing || assisted || emulator ? '返回迁移方向' : '切换导入方向';
   el('direction-toggle').title = directionAction;
   el('direction-toggle').setAttribute('aria-label', `${sourceName} 到 ${platforms[platform].short}，${directionAction}`);
-  const sourceAction = {
-    telegram: '读取 Telegram 贴纸', douyin: '读取抖音收藏', xiaohongshu: '读取小红书备份',
-  };
-  const isDouyin = source === 'douyin';
-  setText('export', isDouyin ? (douyinReady ? '读取抖音收藏' : '登录抖音账号')
-    : external ? sourceAction[source]
-    : accountTransfer ? '导出当前账号收藏' : platforms[source].exportLabel);
-  el('export').classList.toggle('douyin-ready', isDouyin && douyinReady);
-  el('change-douyin-account').hidden = !isDouyin || !douyinReady;
-  el('add').hidden = false;
-  el('manage-favorites').hidden = publishing || !['qq', 'wechat'].includes(platform) || external;
-  el('qq-account').hidden = true;
-  el('platform-sessions').hidden = false;
-  for (const key of Object.keys(sessions)) {
-    el(`${key}-connect`).hidden = true;
-  }
-  renderRoleConnections();
-  el('import-filter').hidden = publishing;
+  renderSourceActions();
+  el('add').hidden = accountTransfer || assisted || id === 'telegram-to-telegram';
+  el('manage-favorites').hidden = publishing || assisted || emulator || accountTransfer || external;
+  renderTargetConnection();
+  el('import-filter').hidden = publishing || assisted;
   const selectLabel = publishing ? '全选当前文件夹表情' : '全选当前目录待导入表情';
   el('select-folder').setAttribute('aria-label', selectLabel);
   el('select-folder').title = selectLabel;
   el('telegram-pack-url').hidden = true;
-  setText('register', publishing ? '用选中表情建包' : '导入选中');
-  setText('register-all', publishing ? '用当前文件夹建包' : '导入剩余');
+  setText('register', assisted ? '准备选中原图' : publishing ? '用选中表情建包'
+    : emulator ? '导入选中到小红书' : '导入选中');
+  setText('register-all', assisted ? '准备当前文件夹' : publishing ? '用当前文件夹建包'
+    : emulator ? '导入当前文件夹' : '导入剩余');
   setFavoriteMode();
   showErrors([]);
   message('');
@@ -374,7 +439,8 @@ function openDirection(id, focus = el('folder-title')) {
   renderGrid();
   showScreen('workspace', focus);
   void loadLibrary();
-  if (external && source !== 'douyin') openSourceDialog(source);
+  if (emulator) openXhsSetup();
+  else if (source === 'telegram') openSourceDialog(source);
 }
 
 function showQr(visible) {
@@ -391,17 +457,6 @@ function returnFromLogin(focus) {
 
 function showWorkspaceFocus(focus) {
   showScreen('workspace', focus && !focus.disabled ? focus : el('folder-title'));
-}
-
-function openRoleAccount(role, trigger) {
-  const platform = routes[route][role];
-  if (!Object.hasOwn(sessions, platform)) return;
-  const session = sessions[platform];
-  if (session.state !== 'succeeded' && session.state !== 'reconnecting') {
-    void signIn(platform, null, trigger);
-  } else {
-    openAccount(platform, trigger);
-  }
 }
 
 function openAccount(platform, trigger) {
@@ -514,7 +569,12 @@ async function loadLibrary({ openTelegramPack = false } = {}) {
         ) });
       }
       library = { folders, items: stickers };
-    } else if (isExternal() && target !== 'telegram') {
+    } else if (target === 'douyin' && Object.hasOwn(sessions, routes[route].source)) {
+      const folders = next.folders.filter(item => item.platform === routes[route].source);
+      const paths = new Set(folders.map(item => item.path));
+      library = { folders, items: next.items.filter(item => item.folders.some(path => paths.has(path))) };
+      if (!paths.has(folder)) folder = null;
+    } else if (isExternal() && (target !== 'telegram' || routes[route].source === 'telegram')) {
       const source = routes[route].source;
       const folders = next.folders.filter(item => item.external && (source !== 'telegram' || item.source === 'telegram'));
       const paths = new Set(folders.map(item => item.path));
@@ -552,26 +612,32 @@ function updateControls() {
   const locked = busy || loading;
   const accountTransfer = isAccountTransfer();
   let canImport = true;
-  if (accountTransfer || (isExternal() && target !== 'telegram')) {
+  if (accountTransfer || (isExternal() && Object.hasOwn(sessions, target))) {
     const source = sourceAccount();
     const destination = source || isExternal() ? targetLogin() : null;
     const onSource = Boolean(source && source === destination);
     canImport = Boolean(destination && !onSource && (source || isExternal()));
+  }
+  if (target === 'xiaohongshu') {
+    canImport = xhsState.state === 'ready';
   }
   setText('selection', selection.size ? `已选 ${selection.size} 张` : '');
   el('register').disabled = locked || !canImport || !selection.size;
   el('register-all').disabled = locked || !canImport || folder === null || !pendingImports().length;
   el('select-folder').disabled = locked || !items.some(item => !item.imported && !item.archive_only);
   el('clear').disabled = !selection.size;
-  el('export').disabled = locked || favoritesLoading || managing;
+  el('export').disabled = locked || favoritesLoading || managing || switchingSource;
+  renderSourceActions();
+  el('xhs-save-originals').disabled = locked;
+  updateXhsDialogControls();
   const pack = library.folders.find(item => item.path === folder && item.telegram_pack);
   el('save-telegram-pack').hidden = routes[route].source !== 'telegram' || !pack?.count;
   el('save-telegram-pack').disabled = locked;
   el('manage-favorites').disabled = busy || favoritesLoading;
-  el('qq-account').disabled = busy || favoritesLoading;
+  renderTargetConnection();
   if (managing) renderFavoriteControls();
   for (const id of ['add', 'reload']) el(id).disabled = locked;
-  for (const id of ['home', 'direction-toggle', 'source-connect', 'target-connect', 'telegram-target-token', 'telegram-token-info']) {
+  for (const id of ['home', 'direction-toggle', 'telegram-target-token', 'telegram-token-info']) {
     el(id).disabled = busy || favoritesLoading;
   }
 }
@@ -583,8 +649,12 @@ function updateEmptyState() {
     setText('empty-title', '正在读取表情库…');
   } else if (loadFailed) {
     setText('empty-title', '无法读取表情库');
-  } else if (folder === null && routes[route].source === 'douyin') {
-    setText('empty-title', '尚未读取抖音收藏');
+  } else if (folder === null && webSessions[routes[route].source]) {
+    const source = routes[route].source;
+    const state = webSessions[source].state;
+    const app = platforms[source].name;
+    const title = state === 'ready' ? `尚未读取${app}收藏` : `登录${app}后读取收藏表情`;
+    setText('empty-title', state === 'waiting' ? `等待${app}登录…` : title);
   } else if (filter !== 'all') {
     setText('empty-title', filter === 'imported' ? '暂无已导入表情' : '暂无待导入表情');
   } else {
@@ -787,6 +857,12 @@ async function run(kind, input, preparedStart = null) {
     favorites: '正在应用收藏修改…',
     external: '正在读取来源图片…',
     save_telegram_pack: '正在保存 Telegram 表情包…',
+    xhs_export: '正在从 MuMu 回收保存的表情…',
+    xhs_import: '正在推送到 MuMu 小红书…',
+    xhs_originals: '正在保存小红书已导入原件…',
+    douyin_prepare: '正在准备抖音导入原图…',
+    douyin_baseline: '正在读取添加前的抖音收藏…',
+    douyin_verify: '正在核验抖音收藏…',
   }[kind] || '正在导出原图…'));
   try {
     let start = preparedStart ? await preparedStart : null;
@@ -796,9 +872,18 @@ async function run(kind, input, preparedStart = null) {
     else if (!start && kind === 'external') start = await api().import_external(...input);
     else if (!start && kind === 'telegram_pack') start = await api().create_telegram_pack(...input);
     else if (!start && kind === 'save_telegram_pack') start = await api().save_telegram_pack(input);
-    else if (!start) start = await api().register(...registerArgs);
+    else if (!start && kind === 'xhs_import') start = await api().import_xhs(input);
+    else if (!start && kind === 'xhs_originals') start = await api().save_xhs_originals();
+    else if (!start && kind === 'xhs_export') start = await api().export_xhs_saved();
+    else if (!start && kind === 'douyin_prepare') start = await api().prepare_douyin_import(input);
+    else if (!start && (kind === 'douyin_baseline' || kind === 'douyin_verify')) {
+      start = await api().check_douyin_import(kind === 'douyin_baseline');
+    } else if (!start) start = await api().register(...registerArgs);
     if (start.cancelled) { message(''); return; }
-    if (!start.ok) throw new Error(describe(start.error));
+    if (!start.ok) {
+      if (start.error === 'douyin_login_required') webSessions.douyin = {state: 'idle'};
+      throw new Error(describe(start.error));
+    }
     while (true) {
       const task = await api().task();
       if (!task.running) {
@@ -817,7 +902,7 @@ async function run(kind, input, preparedStart = null) {
         if (kind === 'telegram_pack' && task.processed === task.total) {
           message(`已准备 ${task.done} 张 · 正在向 Telegram 提交或确认…`);
         } else {
-          message((kind === 'register' ? '已确认 ' + task.done : '已处理 ' + task.processed) + ' / ' + task.total + ' 张');
+          message(((kind === 'register' || kind === 'xhs_import') ? '已确认 ' + task.done : '已处理 ' + task.processed) + ' / ' + task.total + ' 张');
         }
       } else if (kind === 'external' && task.processed) {
         message(`已读取 ${task.done} 张图片`);
@@ -840,6 +925,43 @@ async function run(kind, input, preparedStart = null) {
 
 async function finishTask(kind, task) {
   const result = task.result;
+  if (['douyin_prepare', 'douyin_baseline', 'douyin_verify'].includes(kind)) {
+    finishDouyinImport(kind, result);
+    return;
+  }
+  if (kind === 'xhs_export') {
+    if (result.ok) {
+      clearXhsExport();
+      message(`已回收 ${result.done} 个文件 · ${result.path}`);
+    } else if (result.status === 'cancelled') message('已停止');
+    else message(describe(result.error || result.status), true);
+    showErrors(result.failed || []);
+    return;
+  }
+  if (kind === 'xhs_originals') {
+    if (result.ok) message(`已保存 ${result.done} 张原件 · ${result.path}`);
+    else if (result.status === 'cancelled') message('已停止');
+    else message(describe(result.error || result.status), true);
+    return;
+  }
+  if (kind === 'xhs_import') {
+    const done = result.done ?? task.done ?? 0;
+    const total = result.total ?? task.total ?? 0;
+    if (result.ok) {
+      message(`已确认导入 ${done} / ${total} 张。${result.animation_note || ''}`);
+    } else if (result.status === 'cancelled') {
+      message(`已停止 · 已确认 ${done} / ${total} 张`);
+    } else {
+      const pending = Array.isArray(result.pending) && result.pending.length
+        ? ` · 待核对 ${result.pending.join('、')}` : '';
+      message(`${describe(result.error || result.status)} · 已确认 ${done} / ${total} 张${pending}`, true);
+    }
+    showErrors(result.failed || []);
+    if (['xhs_device_offline', 'xhs_app_not_running', 'target_device_changed'].includes(result.error)) {
+      xhsState = {state: 'idle'};
+    }
+    return;
+  }
   if (kind === 'telegram_pack') {
     showErrors(result.failed || []);
     if (!result.ok) {
@@ -895,7 +1017,12 @@ async function finishTask(kind, task) {
     return;
   }
   if (kind === 'external') {
-    if (result.error) throw new Error(describe(result.error));
+    if (result.error) {
+      const details = [];
+      if (result.client === 'sdk') details.push('设备端自动化');
+      if (Number.isInteger(result.http_status)) details.push(`HTTP ${result.http_status}`);
+      throw new Error([describe(result.error), ...details].join(' · '));
+    }
     const failures = Array.isArray(result.failed) ? result.failed : [];
     if (result.folder) {
       if (folder !== result.folder) selection.clear();
@@ -1267,8 +1394,7 @@ el('favorites-move').addEventListener('click', () => {
 el('favorites-position').addEventListener('keydown', event => {
   if (event.key === 'Enter') el('favorites-move').click();
 });
-el('source-connect').addEventListener('click', event => openRoleAccount('source', event.currentTarget));
-el('target-connect').addEventListener('click', event => openRoleAccount('target', event.currentTarget));
+el('target-connect').addEventListener('click', event => openAccount(target, event.currentTarget));
 el('logout').addEventListener('click', async event => {
   const platform = accountDialogPlatform;
   const button = event.currentTarget;
@@ -1323,7 +1449,7 @@ function renderRouteMap() {
     icon.append(mark);
     const label = document.createElement('small');
     label.textContent = platforms[platform].name;
-    if (Object.hasOwn(sessions, platform)) {
+    if (routes[`${platform}-to-${platform}`]) {
       const launch = document.createElement('button');
       launch.id = `${platform}-node`;
       launch.type = 'button';
@@ -1355,7 +1481,7 @@ function renderRouteMap() {
       const ux = dx / distance;
       const uy = dy / distance;
       const reverseId = routeByPair.get(`${target}/${source}`);
-      const separation = -2.4;
+      const separation = reverseId && (source === 'douyin' || target === 'douyin') ? -8 : -2.4;
       const perpendicular = [uy * separation, -ux * separation];
       const inset = 25;
       const x1 = start[0] + ux * inset + perpendicular[0];
@@ -1433,16 +1559,13 @@ function renderRouteMap() {
     const id = event.target.closest('[data-route]')?.dataset.route;
     if (id) el(id)?.click();
   });
-  for (const platform of ['qq', 'wechat']) {
+  for (const platform of ['qq', 'wechat', 'telegram']) {
     const button = el(`${platform}-node`);
     button.addEventListener('click', () => enterAccountTransfer(platform));
   }
 }
 
 renderRouteMap();
-for (const platform of Object.keys(sessions)) {
-  el(`${platform}-connect`).addEventListener('click', event => openAccount(platform, event.currentTarget));
-}
 el('retry').addEventListener('click', () => {
   if (loginIntent) signIn(loginIntent.platform, loginIntent.onSuccess, loginIntent.trigger, !loginIntent.finished);
 });
@@ -1454,7 +1577,7 @@ el('home').addEventListener('click', () => {
   showScreen('welcome', el(route) || el(`${routes[route].source}-node`));
 });
 el('direction-toggle').addEventListener('click', event => {
-  if (isAccountTransfer() || isExternal() || target === 'telegram') el('home').click();
+  if (isAccountTransfer() || isExternal() || ['telegram', 'douyin', 'xiaohongshu'].includes(target)) el('home').click();
   else if (!managing || leaveDraft()) openDirection(target === 'wechat' ? 'to-qq' : 'wechat', event.currentTarget);
 });
 el('add').addEventListener('click', pick);
@@ -1473,73 +1596,81 @@ function openSourceDialog(preset) {
   updateSourceDialog();
   el('source-dialog').showModal();
 }
-el('export').addEventListener('click', async event => {
+el('export').addEventListener('click', event => {
   const source = routes[route].source;
-  if (source === 'douyin') {
-    if (douyinReady) {
-      void run('external', null, api().start_douyin_collection());
-      return;
-    }
-    try {
-      const result = await api().open_douyin_login();
-      if (!result.ok) throw new Error(result.error || 'douyin_login_window_missing');
-      setText('export', '等待抖音扫码登录…');
-      setText('empty-title', '等待抖音扫码');
-      void watchDouyinLogin();
-    } catch (error) {
+  const web = webSources[source];
+  if (web) {
+    if (webSessions[source].state === 'ready') void run('external', null, api()[web.read]());
+    else void connectWebSource(source);
+    return;
+  }
+  if (source === 'telegram') {
+    openSourceDialog(source);
+  } else if (sessions[source].state === 'succeeded' && sessions[source].account) {
+    void run(source === 'qq' ? 'export' : 'export_wechat');
+  } else {
+    void signIn(source, null, event.currentTarget);
+  }
+});
+el('change-source-account').addEventListener('click', async () => {
+  if (switchingSource || busy || managing) return;
+  const source = routes[route].source;
+  if (webSources[source]) {
+    await connectWebSource(source, true);
+    return;
+  }
+  const current = navigation;
+  switchingSource = true;
+  ++loginGeneration;
+  updateControls();
+  try {
+    const result = await api().logout(source);
+    if (!result.ok) throw new Error(result.error);
+    ++loginGeneration;
+    updateConnection(source, {state: 'idle'});
+    if (current === navigation) void signIn(source, null, el('export'));
+  } catch (error) {
+    if (current === navigation) message(describe(error.message), true);
+  } finally {
+    switchingSource = false;
+    updateControls();
+  }
+});
+async function connectWebSource(source, switchAccount = false) {
+  const config = webSources[source];
+  const generation = ++webLoginGeneration;
+  webSessions[source] = {state: 'waiting'};
+  switchingSource = true;
+  updateControls();
+  updateEmptyState();
+  message('');
+  try {
+    const result = await api()[config.open](switchAccount);
+    if (!result.ok) throw new Error(result.error);
+  } catch (error) {
+    if (generation === webLoginGeneration) {
+      webSessions[source] = {state: 'idle'};
       message(describe(error.message), true);
     }
     return;
+  } finally {
+    switchingSource = false;
+    updateControls();
   }
-  if (isExternal()) {
-    openSourceDialog(source);
-    return;
-  }
-  signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), event.currentTarget);
-});
-el('change-douyin-account').addEventListener('click', async () => {
-  douyinReady = false;
-  douyinAccount = '';
-  folder = null;
-  selection.clear();
-  renderFolders();
-  renderGrid();
-  el('export').classList.remove('douyin-ready');
-  setText('export', '等待登录另一个抖音账号…');
-  el('change-douyin-account').hidden = true;
-  updateEmptyState();
-  try {
-    const result = await api().open_douyin_login(true);
-    if (!result.ok) throw new Error(result.error || 'douyin_login_window_missing');
-    setText('empty-title', '等待抖音扫码');
-    void watchDouyinLogin();
-  } catch (error) {
-    message(describe(error.message), true);
-  }
-});
-async function watchDouyinLogin() {
-  const generation = ++douyinStatusBusy;
-  while (generation === douyinStatusBusy && !douyinReady && isExternal() && routes[route].source === 'douyin') {
-    await wait(900);
+  while (generation === webLoginGeneration) {
     try {
-      const status = await api().douyin_login_status();
-      if (generation !== douyinStatusBusy) return;
-      if (status.state === 'ready') {
-        douyinReady = true;
-        douyinAccount = status.account || '';
-        setText('export', `读取抖音收藏 · ${douyinAccount}`);
-        el('export').classList.add('douyin-ready');
-        el('change-douyin-account').hidden = false;
+      const status = await api()[config.status]();
+      if (generation !== webLoginGeneration) return;
+      if (status.state === 'ready' || status.state === 'idle') {
+        webSessions[source] = status;
+        renderSourceActions();
         updateEmptyState();
         return;
       }
-      if (status.state === 'idle') {
-        setText('export', '登录抖音账号');
-        el('export').classList.remove('douyin-ready');
-        updateEmptyState();
-        return;
-      }
-    } catch { await wait(1200); }
+    } catch {
+      if (generation !== webLoginGeneration) return;
+    }
+    await wait(900);
   }
 }
 el('save-telegram-pack').addEventListener('click', () => void run('save_telegram_pack', folder));
@@ -1549,8 +1680,6 @@ function updateSourceDialog() {
   el('source-telegram-fields').hidden = source !== 'telegram';
   el('export-source-account').hidden = !account;
   el('source-local-actions').hidden = account || source === 'telegram';
-  setText('read-source-files', source === 'xiaohongshu' ? '选择私信 ZIP' : '选择图片或 ZIP');
-  setText('read-source-folder', source === 'xiaohongshu' ? '选择备份文件夹' : '选择文件夹');
 }
 el('external-source').addEventListener('change', updateSourceDialog);
 for (const [id, mode] of [['read-source-files', 'files'], ['read-source-folder', 'folder']]) {
@@ -1621,15 +1750,266 @@ el('telegram-create-form').addEventListener('submit', event => {
 });
 el('telegram-pack-url').addEventListener('click', event => event.currentTarget.select());
 el('telegram-pack-url').addEventListener('focus', event => event.currentTarget.select());
+const douyinDialog = el('douyin-import-dialog');
+const douyinFolder = el('douyin-folder');
+function finishDouyinImport(kind, result) {
+  let text;
+  if (kind === 'douyin_prepare' && result.ok) {
+    douyinFolder.value = result.folder;
+    douyinFolder.hidden = el('douyin-folder-label').hidden = false;
+    el('douyin-baseline').disabled = false;
+    el('douyin-verify').disabled = true;
+    const duplicates = result.duplicates ? `，合并 ${result.duplicates} 张重复图片` : '';
+    const failed = result.failed.length ? `，失败 ${result.failed.length} 张` : '';
+    text = `${result.cancelled ? '已停止 · ' : ''}已准备 ${result.done} 张原图${duplicates}${failed}。`;
+    showErrors(result.failed);
+  } else if (kind === 'douyin_baseline' && result.ok) {
+    el('douyin-verify').disabled = false;
+    text = `已读取抖音账号 ${result.account} 的添加前收藏。请用同一账号从手机相册添加，再回来核验。`;
+  } else if (kind === 'douyin_verify' && result.ok) {
+    const confirmed = result.confirmed.map(item => item.name).join('、');
+    const pending = result.pending.join('、');
+    text = `已在收藏中核验 ${result.confirmed.length} 张${confirmed ? `（${confirmed}）` : ''}。`;
+    if (pending) text += `待在目标面板核对 ${pending}。平台重编码或在其他面板添加时，请打开对应面板检查，动图须确认仍能播放。`;
+  } else {
+    text = result.cancelled ? '已停止。' : describe(result.error || result.status || 'douyin_prepare_failed');
+    showErrors(result.failed || []);
+  }
+  message(text, !result.ok && !result.cancelled);
+  setText('douyin-import-status', text);
+  if (!douyinDialog.open) douyinDialog.showModal();
+}
+el('douyin-target-settings').addEventListener('click', () => douyinDialog.showModal());
+douyinFolder.addEventListener('focus', () => douyinFolder.select());
+el('douyin-open-web').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const result = await api().open_douyin_import();
+    if (!result.ok) throw new Error(describe(result.error));
+    setText('douyin-import-status', '请在抖音官方窗口登录，回到这里读取添加前的收藏。');
+  } catch (error) {
+    setText('douyin-import-status', describe(error.message));
+  } finally {
+    button.disabled = false;
+  }
+});
+for (const [id, kind] of [['douyin-samples', 'douyin_prepare'], ['douyin-baseline', 'douyin_baseline'], ['douyin-verify', 'douyin_verify']]) {
+  el(id).addEventListener('click', () => {
+    douyinDialog.close();
+    void run(kind, null);
+  });
+}
+
+const xhsDialog = el('xhs-device-dialog');
+const xhsManualDialog = el('xhs-manual-dialog');
+const xhsExportDialog = el('xhs-export-dialog');
+
+function describeXhsDeviceStatus(status) {
+  if (!status.ok) return describe(status.error);
+  if (status.selected?.serial) return '请在 MuMu 中打开并登录小红书，然后重新检测。';
+  const online = (status.devices || []).filter(device => device.state === 'device');
+  if (online.length > 1) return `检测到 ${online.length} 台在线设备。请点「手动导入」选择 MuMu。`;
+  if (status.adb) return '已找到 ADB，但没有在线设备。请启动 MuMu 后再查找，或填写 MuMu ADB 地址。';
+  if (status.error === 'xhs_adb_not_found') return '自动查找不到 ADB。请点「手动导入」填写 MuMu 的 adb.exe 路径。';
+  return describe(status.error);
+}
+
+function updateXhsDialogControls() {
+  const locked = busy || Boolean(xhsRequest) || xhsReadingBaseline;
+  for (const id of ['xhs-discover', 'xhs-open-manual', 'xhs-back-to-setup', 'xhs-adb-path', 'xhs-endpoint', 'xhs-device']) {
+    el(id).disabled = locked;
+  }
+  el('xhs-find-devices').disabled = locked || !el('xhs-adb-path').value.trim();
+  el('xhs-select-device').disabled = locked || !el('xhs-adb-path').value.trim() || !el('xhs-device').value;
+  el('xhs-export-baseline').disabled = locked || xhsState.state !== 'ready';
+  el('xhs-export-collect').disabled = locked || !xhsExportSerial || xhsExportSerial !== xhsState.serial;
+}
+
+function clearXhsExport() {
+  xhsExportSerial = null;
+  setText('xhs-export-status', '');
+}
+
+function openXhsSetup(reset = true) {
+  if (reset) {
+    xhsDetectionAttempted = false;
+    setText('xhs-device-status', '');
+    setText('xhs-discover', '检测 MuMu');
+    el('xhs-open-manual').hidden = true;
+    el('xhs-device-status').classList.remove('error');
+  }
+  xhsDialog.showModal();
+}
+
+function refreshXhsStatus(dialog, feedback, fetchStatus, listOnly = false) {
+  if (xhsRequest) return;
+  const current = navigation;
+  const statusId = dialog === xhsDialog ? 'xhs-device-status' : 'xhs-manual-status';
+  xhsState = {state: 'checking'};
+  setText(statusId, feedback);
+  el(statusId).classList.remove('error');
+  xhsRequest = Promise.resolve().then(fetchStatus).catch(error => ({
+    ok: false, error: error.message || 'xhs_window_unavailable',
+  })).then(status => {
+    if (current !== navigation) return;
+    const selected = !listOnly && status.ok ? status.selected : null;
+    const ready = selected?.serial && selected.version && selected.foreground_package === 'com.xingin.xhs';
+    xhsState = ready ? {...selected, state: 'ready'} : {state: selected ? 'background' : 'idle'};
+    if ((listOnly && status.ok) || (ready && xhsExportSerial && xhsExportSerial !== selected.serial)) {
+      clearXhsExport();
+    }
+    if (status.config) {
+      el('xhs-adb-path').value = status.config.adb_path || '';
+      el('xhs-endpoint').value = status.config.endpoint || '';
+    }
+    if (dialog === xhsDialog || status.devices || listOnly) {
+      renderXhsDevices(status.devices || [], selected?.serial);
+    }
+    if (ready) {
+      if (dialog.open) {
+        dialog.close();
+        message('MuMu 已连接。导入前，请在小红书聊天中打开「已添加的表情」面板。');
+        if (routes[route].source === 'telegram' && folder === null) openSourceDialog('telegram');
+      }
+      return;
+    }
+    if (listOnly && status.ok) {
+      const online = status.devices.filter(device => device.state === 'device');
+      setText(statusId, online.length ? '请选择要连接的设备。' : '未检测到设备。请确认 MuMu 已启动，并检查 adb.exe 路径；ADB 地址不知道时可留空。');
+    } else {
+      el(statusId).classList.add('error');
+      setText(statusId, describeXhsDeviceStatus(status));
+    }
+    if (dialog === xhsDialog) {
+      setText('xhs-discover', '重新检测');
+      el('xhs-open-manual').hidden = false;
+    }
+  }).finally(() => {
+    xhsRequest = null;
+    updateControls();
+  });
+  updateControls();
+}
+
+el('xhs-target-settings').addEventListener('click', () => openXhsSetup());
+const xhsHelpDialog = el('xhs-help-dialog');
+document.querySelectorAll('[data-help-title]').forEach(button => {
+  button.addEventListener('click', () => {
+    setText('xhs-help-title', button.dataset.helpTitle);
+    setText('xhs-help-text', button.dataset.help);
+    xhsHelpDialog.showModal();
+  });
+});
+el('xhs-discover').addEventListener('click', () => {
+  const retry = xhsDetectionAttempted;
+  xhsDetectionAttempted = true;
+  refreshXhsStatus(xhsDialog, '正在检测 MuMu…', async () => {
+    if (retry) {
+      const result = await api().xhs_discover_devices(el('xhs-adb-path').value.trim(), el('xhs-endpoint').value.trim());
+      if (!result.ok) return result;
+      clearXhsExport();
+    }
+    return api().xhs_device_status();
+  });
+});
+el('xhs-open-manual').addEventListener('click', () => {
+  xhsDialog.close();
+  el('xhs-adb-path').value = '';
+  setText('xhs-manual-status', '');
+  renderXhsDevices([], '');
+  xhsManualDialog.showModal();
+  el('xhs-adb-path').focus();
+});
+el('xhs-back-to-setup').addEventListener('click', () => {
+  xhsManualDialog.close();
+  openXhsSetup(false);
+});
+el('xhs-find-devices').addEventListener('click', () => {
+  const adb = el('xhs-adb-path').value.trim();
+  if (!adb) {
+    setText('xhs-manual-status', '请先填写 MuMu 的 adb.exe 完整路径。');
+    el('xhs-manual-status').classList.add('error');
+    el('xhs-adb-path').focus();
+    return;
+  }
+  const endpoint = el('xhs-endpoint').value.trim();
+  refreshXhsStatus(xhsManualDialog, '正在使用指定的 adb.exe 查找设备…', () => api().xhs_discover_devices(adb, endpoint), true);
+});
+el('xhs-adb-path').addEventListener('input', () => {
+  if (el('xhs-adb-path').value.trim()) {
+    el('xhs-manual-status').classList.remove('error');
+    if (el('xhs-manual-status').textContent.startsWith('请先填写')) {
+      setText('xhs-manual-status', '');
+    }
+  }
+  updateXhsDialogControls();
+});
+  el('xhs-device').addEventListener('change', updateXhsDialogControls);
+el('xhs-adb-path').addEventListener('input', updateXhsDialogControls);
+el('xhs-select-device').addEventListener('click', () => {
+  const serial = el('xhs-device').value;
+  const adb = el('xhs-adb-path').value.trim();
+  if (!adb) {
+    setText('xhs-manual-status', '请先填写 MuMu 的 adb.exe 完整路径。');
+    el('xhs-manual-status').classList.add('error');
+    el('xhs-adb-path').focus();
+    return;
+  }
+  const endpoint = el('xhs-endpoint').value.trim();
+  refreshXhsStatus(xhsManualDialog, '正在连接设备…', () => api().xhs_select_device(serial, adb, endpoint));
+});
+el('xhs-open-export').addEventListener('click', () => {
+  el('xhs-export-hint').hidden = xhsState.state === 'ready';
+  xhsExportDialog.showModal();
+});
+el('xhs-save-originals').addEventListener('click', () => {
+  xhsExportDialog.close();
+  void run('xhs_originals');
+});
+el('xhs-export-baseline').addEventListener('click', async () => {
+  xhsReadingBaseline = true;
+  xhsExportSerial = null;
+  const serial = xhsState.serial;
+  updateXhsDialogControls();
+  setText('xhs-export-status', '正在记录设备相册…');
+  try {
+    const result = await api().xhs_export_baseline();
+    if (result.ok) xhsExportSerial = serial;
+    setText('xhs-export-status', result.ok
+      ? `已记录 ${result.existing} 个现有媒体文件。请在 MuMu 长按要导出的表情并保存到相册，再回来收集。`
+      : describe(result.error));
+  } catch (error) {
+    setText('xhs-export-status', describe(error.message));
+  } finally {
+    xhsReadingBaseline = false;
+    updateXhsDialogControls();
+  }
+});
+el('xhs-export-collect').addEventListener('click', () => {
+  xhsExportDialog.close();
+  void run('xhs_export');
+});
+
 el('register').addEventListener('click', () => {
   if (!selection.size) return;
-  if (target === 'telegram') openTelegramDialog([...selection]);
+  if (target === 'xiaohongshu') void run('xhs_import', [...selection]);
+  else if (target === 'douyin') void run('douyin_prepare', [...selection]);
+  else if (target === 'telegram') openTelegramDialog([...selection]);
   else if (routes[route].source === 'telegram') {
     void run('register', library.items.filter(item => selection.has(item.id)).map(item => item.id));
   } else void run('register', [...selection]);
 });
 el('register-all').addEventListener('click', () => {
   const pending = pendingImports().map(item => item.id);
+  if (target === 'xiaohongshu') {
+    if (pending.length) void run('xhs_import', pending);
+    return;
+  }
+  if (target === 'douyin') {
+    if (pending.length) void run('douyin_prepare', pending);
+    return;
+  }
   if (target === 'telegram') {
     if (pending.length) openTelegramDialog(pending);
     return;

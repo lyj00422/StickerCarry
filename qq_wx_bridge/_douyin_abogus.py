@@ -293,4 +293,4 @@ class ABogus:
             end_time,
         )
         string = string_1 + string_2
-        return cls.generate_result(string)
+        return self.generate_result(string)

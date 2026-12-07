@@ -111,9 +111,12 @@ def _collection_pages(session, should_stop):
                 urls = asset.get("url_list", []) if isinstance(asset, dict) else []
                 if not isinstance(urls, list) or not all(isinstance(url, str) for url in urls):
                     raise StickerApiError("douyin_collection_unavailable")
-                if urls:
-                    original = next((url for url in urls if "origin" in url.lower()), urls[0])
-                    yield str(sticker.get("id_str") or "表情"), original
+                identifier = sticker.get("id_str")
+                if not isinstance(identifier, str) or not identifier.strip():
+                    identifier = None
+                original = next((url for url in urls if "origin" in url.lower()), urls[0]) if urls else None
+                if identifier or original:
+                    yield identifier, original
         if not page.get("has_more"):
             break
         cursor = page.get("next_cursor")
@@ -177,6 +180,13 @@ def account_id(cookie):
 
 def collection(cookie, *, should_stop):
     """Yield media references from the separately authenticated Douyin session."""
+    for identifier, url in collection_refs(cookie, should_stop=should_stop):
+        if url:
+            yield identifier or "表情", url
+
+
+def collection_refs(cookie, *, should_stop):
+    """Yield stable sticker IDs when present, including anonymous media for export."""
     with _session(cookie) as session:
         if should_stop():
             return

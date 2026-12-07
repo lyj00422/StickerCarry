@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ from zipfile import ZipFile
 
 from PIL import Image
 
-from qq_wx_bridge import douyin_source, external_source
+from qq_wx_bridge import douyin_import, douyin_source, external_source
 from qq_wx_bridge.cli import build_parser
 from qq_wx_bridge.desktop import Desktop
 from qq_wx_bridge.qq_bridge import QQBridge, import_images
@@ -129,49 +130,28 @@ class TransferTests(unittest.TestCase):
             self.assertIn("custom_cursor=2", queries[2])
             client.cookies.set.assert_any_call("sessionid", "fixture", domain=".douyin.com")
 
-    def test_xhs_backup_imports_only_the_native_expressions_in_exporter_manifests(self):
+    def test_douyin_readback_requires_new_stable_id_and_matching_original(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name).resolve()
-            gif = sample(root / "original.gif")
-            image = sample(root / "attachment.png")
-            native = "https://example.invalid/expression"
-            photo = "https://example.invalid/photo"
-            data = {
-                "exporter": "XHS_DM_EXPORT_ASSISTANT 1.9.0",
-                "schemaVersion": 1,
-                "messages": [
-                    {"kind": "large-expression", "emojis": [
-                        {"role": "expression", "url": native, "alt": "[表情]"},
-                        {"role": "expression", "url": "missing"},
-                    ]},
-                    {"images": [{"url": photo}], "emojis": [{"url": photo, "inline": True}]},
-                ],
-            }
-            catalog = {
-                native: {"status": "success", "path": "images/sticker.gif"},
-                photo: {"status": "success", "path": "images/photo.png"},
-            }
-            backup = root / "backup"
-            (backup / "images").mkdir(parents=True)
-            (backup / "messages.json").write_text(json.dumps(data), encoding="utf-8")
-            (backup / "media-catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
-            (backup / "images" / "sticker.gif").write_bytes(gif)
-            (backup / "images" / "photo.png").write_bytes(image)
-            zip_path = root / "archive.zip"
-            with ZipFile(zip_path, "w") as archive:
-                archive.write(backup / "messages.json", "messages.json")
-                archive.writestr("media-results.json", json.dumps({
-                    "resources": [{"url": url, **record} for url, record in catalog.items()],
-                }))
-                archive.write(backup / "images" / "sticker.gif", "images/sticker.gif")
-                archive.write(backup / "images" / "photo.png", "images/photo.png")
-            result = external_source.collect(
-                "xiaohongshu", root / "export", paths=(backup, zip_path),
-                should_stop=lambda: False, on_progress=Mock(),
-            )
-            self.assertEqual((result["added"], result["reused"]), (1, 1))
-            self.assertEqual([item["error"] for item in result["failed"]], ["xhs_sticker_not_saved"] * 2)
-            self.assertEqual([path.read_bytes() for path in (root / "export").iterdir()], [gif])
+            gif = root / "animation.gif"
+            data = sample(gif)
+            calls = dict(should_stop=lambda: False, on_progress=Mock())
+            batch = douyin_import.prepare(root, [gif, gif], **calls)
+            self.assertEqual((batch["done"], batch["duplicates"]), (1, 1))
+            self.assertEqual(batch["entries"][0]["frames"], 2)
+            self.assertEqual((Path(batch["folder"]) / "0001.gif").read_bytes(), data)
+            with patch.object(douyin_source, "collection_refs", return_value=[
+                ("previous", "old"), (None, "anonymous"), ("new", "exact"), ("other", "reencoded"),
+            ]), patch.object(external_source, "_download_douyin_image", side_effect=[data, b"other"]) as download:
+                result = douyin_import.verify("sessionid=fixture", {"previous"}, batch["entries"], **calls)
+            self.assertEqual(result["confirmed"], [{"name": "0001.gif", "id": "new", "frames": 2}])
+            self.assertEqual([call.args[0] for call in download.call_args_list], ["exact", "reencoded"])
+            with patch.object(douyin_source, "collection_refs", return_value=[("one", "a"), ("two", "b")]), patch.object(
+                external_source, "_download_douyin_image", return_value=data,
+            ):
+                result = douyin_import.verify("sessionid=fixture", set(), batch["entries"], **calls)
+            self.assertEqual(result["confirmed"], [])
+            self.assertEqual(result["pending"], ["0001.gif"])
 
     def test_external_zip_stickers_are_selectable_for_both_destination_accounts(self):
         with tempfile.TemporaryDirectory() as name:

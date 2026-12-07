@@ -257,12 +257,11 @@ def export_favorites(client, account, output, *, should_stop, on_progress):
     if collection["revision"] != account:
         raise StickerApiError("favorites_changed")
     items = collection["items"]
-    output.mkdir(parents=True, exist_ok=True)
     cached = {
         path.stem: path
         for path in output.iterdir()
         if path.is_file() and path.suffix != ".tmp"
-    }
+    } if output.is_dir() else {}
     copied = reused = 0
     paths, failed = [], []
     for index, item in enumerate(items, 1):
@@ -284,6 +283,7 @@ def export_favorites(client, account, output, *, should_stop, on_progress):
                 path = output / (name + extension)
                 temporary = path.with_suffix(".tmp")
                 try:
+                    output.mkdir(parents=True, exist_ok=True)
                     temporary.write_bytes(data)
                     temporary.replace(path)
                 except OSError:

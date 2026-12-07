@@ -8,13 +8,12 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import BadZipFile, ZipFile
 
-from . import media, xiaohongshu_source
+from . import media
 from .qq_source import image_format
 from .sticker_api import MAX_SOURCE_BYTES, StickerApiError
 
 NAMES = {
     "douyin": "抖音表情",
-    "xiaohongshu": "小红书私信表情",
     "telegram": "Telegram 表情",
     "local": "本地表情",
 }
@@ -112,19 +111,16 @@ def _douyin_images(cookie, should_stop):
         yield "抖音收藏列表", None, str(error)
 
 
-def collect(source, output, *, paths=(), cookie="", should_stop, on_progress):
+def collect(source, output, *, paths=(), cookie="", stickers=(), should_stop, on_progress):
     """Preserve original bytes, deduplicate each source on disk, and report failures."""
-    output.mkdir(parents=True, exist_ok=True)
     added = reused = 0
     failed = []
     existing = {
         path.stem.rsplit("-", 1)[-1]
         for path in output.iterdir() if path.suffix in IMAGE_EXTENSIONS and path.is_file()
-    }
+    } if output.is_dir() else set()
     if cookie:
         images = _douyin_images(cookie, should_stop)
-    elif source == "xiaohongshu":
-        images = xiaohongshu_source.backup_stickers(paths, should_stop)
     else:
         images = _local_images(paths, should_stop)
     for index, (name, data, error) in enumerate(images, 1):
@@ -140,6 +136,7 @@ def collect(source, output, *, paths=(), cookie="", should_stop, on_progress):
                 destination = output / f"{stem}-{digest}{extension}"
                 temporary = destination.with_suffix(".tmp")
                 try:
+                    output.mkdir(parents=True, exist_ok=True)
                     temporary.write_bytes(data)
                     temporary.replace(destination)
                 except OSError:
