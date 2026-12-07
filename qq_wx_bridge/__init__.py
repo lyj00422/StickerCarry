@@ -1,3 +1,3 @@
-"""QQ & WX 表情迁移。"""
+"""StickerCarry desktop application."""
 
-__version__ = "0.2.1"
+__version__ = "1.0.0"

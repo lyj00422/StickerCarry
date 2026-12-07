@@ -169,7 +169,9 @@ class TransferTests(unittest.TestCase):
                 for target, account in (("qq", qq.account), ("wechat", "wxid_target")):
                     with self.subTest(target=target):
                         library = desktop.library(target)
-                        self.assertEqual([folder["name"] for folder in library["folders"] if folder.get("external")], ["本地表情"])
+                        entry, = library["folders"]
+                        self.assertEqual((entry["name"], entry["depth"], entry["path"]),
+                                         ("本地表情", 0, result["folder"]))
                         self.assertEqual(len(library["items"]), 1)
                         self.assertTrue(desktop.register(
                             [library["items"][0]["id"]], target, target_account=account
@@ -178,6 +180,38 @@ class TransferTests(unittest.TestCase):
                         self.assertTrue(desktop.task()["result"]["ok"])
                 self.assertEqual(qq.writes, [gif])
                 self.assertIn(("POST", "/custom-stickers"), wx.requests)
+
+    def test_douyin_collections_are_grouped_by_account_under_exports(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            desktop = Desktop(build_parser().parse_args([
+                "desktop", "--work-dir", str(root / "work"),
+                "--exports", str(root / "导出"),
+            ]))
+
+            def collect(source, output, **kwargs):
+                self.assertEqual(source, "douyin")
+                output.mkdir(parents=True)
+                sample(output / "sticker.gif")
+                return {"ok": True, "added": 1}
+
+            with desktop._export_session(), patch.object(external_source, "collect", side_effect=collect):
+                for account in ("12345", "67890"):
+                    desktop._douyin_cookie = "fixture"
+                    desktop._douyin_account = account
+                    self.assertTrue(desktop.start_douyin_collection()["ok"])
+                    desktop._worker.join(5)
+                    result = desktop.task()["result"]
+                    self.assertEqual(Path(result["folder"]), root / "导出" / "抖音" / f"账号-{account}")
+                library = desktop.library("wechat")
+                self.assertEqual([(f["name"], f["depth"], f["count"]) for f in library["folders"]], [
+                    ("导出", 0, 2), ("抖音", 1, 2), ("账号-12345", 2, 1), ("账号-67890", 2, 1),
+                ])
+                self.assertEqual(len(library["items"]), 2)
+                self.assertEqual(library["items"][1]["folders"], [f["path"] for f in (
+                    library["folders"][0], library["folders"][1], library["folders"][3]
+                )])
+            self.assertFalse((root / "导出").exists())
 
     @unittest.skipUnless(os.name == "nt", "Windows file sharing")
     def test_qq_import_continues_when_qq_holds_staged_images_open(self):

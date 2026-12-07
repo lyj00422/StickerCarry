@@ -337,11 +337,12 @@ class ExportTests(unittest.TestCase):
 
     def test_desktop_library_and_zip_preserve_order(self):
         try:
-            from qq_wx_bridge.desktop import Desktop, _EXTERNAL_DIR
+            from qq_wx_bridge.desktop import Desktop
         except ModuleNotFoundError as exc:
             self.skipTest(f"Desktop dependency missing: {exc.name}")
         root = self.tdata.parent / "exports"
-        self.output = source.ordered_destination(root / _EXTERNAL_DIR / "telegram")
+        telegram = root / "Telegram"
+        self.output = source.ordered_destination(telegram)
         self.run_export()
         # A stray file from an older run must not bypass the manifest.
         stale = self.output / "pack-100/777.webp"
@@ -358,7 +359,14 @@ class ExportTests(unittest.TestCase):
         desktop._files = {"wechat": {}, "qq": {}, "telegram": {}}
         desktop._imported_paths = Mock(return_value=set())
         desktop._stop = threading.Event()
+        desktop._status = {}
+        desktop._start = lambda kind, total, run: run()
+        result = desktop.import_external("telegram", "desktop_packs")
+        self.assertEqual(result["folder"], str(telegram))
         library = desktop.library("qq")
+        self.assertEqual([(folder["name"], folder["depth"], folder["count"])
+                         for folder in library["folders"][:2]],
+                         [("导出", 0, 3), ("Telegram", 1, 3)])
         packs = [folder for folder in library["folders"] if folder.get("telegram_pack")]
         self.assertEqual([(pack["name"], pack["count"], pack["pack_total"]) for pack in packs],
                          [("狗", 1, 2), ("猫", 2, 4), ("未加载", 0, 2)])
@@ -369,12 +377,11 @@ class ExportTests(unittest.TestCase):
         self.assertTrue(desktop.thumbnail(preview["id"], "qq").startswith("data:image/webp;"))
         self.assertEqual(desktop.register([preview["id"]], "qq")["error"], "telegram_sticker_unsupported")
         self.assertEqual(library["items"][1]["folders"], [
-            str(self.output.parent), str(self.output / "pack-100"), str(self.output),
+            str(root), str(telegram), str(self.output / "pack-100"),
         ])
         destination = self.tdata.parent / "cat.zip"
         desktop._window = Mock()
         desktop._window.create_file_dialog.return_value = [str(destination)]
-        desktop._start = lambda kind, total, run: run()
         webview = types.SimpleNamespace(FileDialog=types.SimpleNamespace(SAVE="save"))
         with patch.dict(sys.modules, {"webview": webview}):
             result = desktop.save_telegram_pack(str(self.output / "pack-100"))

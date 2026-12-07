@@ -46,7 +46,7 @@ def _install_webview2(installer):
 
 
 def _setup_error(message):
-    ctypes.windll.user32.MessageBoxW(None, message, "QQ & WX", 0x10)
+    ctypes.windll.user32.MessageBoxW(None, message, "StickerCarry", 0x10)
 
 
 def ensure_webview2():

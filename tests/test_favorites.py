@@ -261,6 +261,16 @@ class FavoriteTests(unittest.TestCase):
                 desktop._window = Mock()
                 desktop._window.create_file_dialog.return_value = [str(local)]
                 self.assertEqual(desktop.choose_folder()["path"], str(local))
+                exported = desktop._export_path("qq", "12345")
+                exported.mkdir(parents=True)
+                image = exported / "exported.png"
+                Image.new("RGB", (12, 12)).save(image)
+                desktop._export_result({"paths": [str(image)]}, exported, "12345", "paths")
+                library = desktop.library()
+                self.assertEqual([f["name"] for f in library["folders"]], ["导出", "QQ", "12345", "日常"])
+                self.assertEqual([item["folders"] for item in library["items"]], [
+                    [str(session), str(exported.parent), str(exported)], [str(local)],
+                ])
                 desktop._window.create_file_dialog.return_value = [str(session / "QQ")]
                 desktop.choose_folder()
                 self.assertEqual(

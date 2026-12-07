@@ -42,7 +42,8 @@ _ACTIVE_LOGIN = {
     "reconnecting",
 }
 _EXPORT_PLATFORMS = {"qq": "QQ", "wechat": "微信"}
-_EXTERNAL_DIR = "外部来源"
+_COLLECTION_FOLDERS = {"telegram": "Telegram", "douyin": "抖音"}
+_LOCAL_STAGING = "本地素材"
 
 
 class Desktop:
@@ -711,19 +712,21 @@ class Desktop:
 
     def _collect_external(self, source, *, paths=(), cookie="", account="", passcode=""):
         def run():
-            output = self._export_root / _EXTERNAL_DIR / source
+            name = _COLLECTION_FOLDERS[source] if source == "telegram" or cookie else _LOCAL_STAGING
+            folder = output = self._export_root / name
             if account and source == "douyin" and cookie:
                 output /= f"账号-{account}"
             if source == "telegram":
-                output = telegram_source.ordered_destination(output)
+                output = telegram_source.ordered_destination(folder)
             if output.resolve() != output:
                 raise StickerApiError("source_write_failed")
             if source == "telegram":
                 with self._scan_lock:
-                    return telegram_source.export_installed_packs(
+                    result = telegram_source.export_installed_packs(
                         output, passcode=passcode, should_stop=self._stop.is_set,
                         on_progress=self._progress,
                     )
+                    return {**result, "folder": str(folder)} if result.get("folder") else result
             result = external_source.collect(
                 source, output, paths=paths, cookie=cookie,
                 should_stop=self._stop.is_set, on_progress=self._progress,
@@ -738,7 +741,7 @@ class Desktop:
         if root is None or not isinstance(folder, str):
             return {"ok": False, "error": "telegram_pack_not_found"}
         source = Path(folder)
-        telegram_root = root / _EXTERNAL_DIR / "telegram"
+        telegram_root = root / _COLLECTION_FOLDERS["telegram"]
         if source.resolve() != source or not source.is_dir():
             return {"ok": False, "error": "telegram_pack_not_found"}
         if source.parent != telegram_source.ordered_destination(telegram_root):
@@ -934,12 +937,13 @@ class Desktop:
             sections = {}
             scan_folders = []
             telegram_ordered = {}
+            collection_children = set()
             if root is not None:
+                sections[root] = {"path": str(root), "name": "导出", "depth": 0, "count": 0}
                 for platform, name in _EXPORT_PLATFORMS.items():
                     parent = root / name
                     for folder, account in export_accounts.items():
                         if folder.parent == parent and folder.is_dir():
-                            sections.setdefault(root, {"path": str(root), "name": "导出", "depth": 0, "count": 0})
                             sections.setdefault(parent, {"path": str(parent), "name": name, "depth": 1, "count": 0})
                             sections[folder] = {
                                 "path": str(folder), "name": account or folder.name,
@@ -947,38 +951,39 @@ class Desktop:
                                 "account": account,
                             }
                             scan_folders.append((folder, (root, parent, folder)))
-                for source, name in external_source.NAMES.items():
-                    folder = root / _EXTERNAL_DIR / source
-                    if folder.is_dir() and folder.resolve() == folder:
-                        sections[folder] = {
-                            "path": str(folder), "name": name, "count": 0,
-                            "external": True, "source": source,
-                        }
-                        scan_folders.append((folder, (folder,)))
-                        if source == "telegram":
-                            ordered = telegram_source.ordered_destination(folder)
-                            packs = telegram_source.read_exported_packs(folder)
-                            telegram_ordered[folder] = packs
-                            if packs:
-                                sections[ordered] = {
-                                    "path": str(ordered), "name": ordered.name, "count": 0,
-                                    "external": True, "source": source, "depth": 1,
-                                    "pack_total": sum(pack["total"] for pack in packs),
+                for source, name in _COLLECTION_FOLDERS.items():
+                    folder = root / name
+                    if not folder.is_dir() or folder.resolve() != folder:
+                        continue
+                    sections[folder] = {
+                        "path": str(folder), "name": name, "depth": 1, "count": 0,
+                    }
+                    scan_folders.append((folder, (root, folder)))
+                    if source == "telegram":
+                        packs = telegram_source.read_exported_packs(folder)
+                        telegram_ordered[folder] = packs
+                        for pack in packs:
+                            path = pack["path"]
+                            collection_children.add(path)
+                            sections[path] = {
+                                "path": str(path), "name": pack["title"], "depth": 2, "count": 0,
+                                "telegram_pack": True, "pack_total": pack["total"],
+                            }
+                    elif source == "douyin":
+                        for account_folder in sorted(folder.iterdir()):
+                            if (account_folder.name.startswith("账号-") and account_folder.is_dir()
+                                    and account_folder.resolve() == account_folder):
+                                collection_children.add(account_folder)
+                                sections[account_folder] = {
+                                    "path": str(account_folder), "name": account_folder.name,
+                                    "depth": 2, "count": 0,
                                 }
-                                for pack in packs:
-                                    path = pack["path"]
-                                    sections[path] = {
-                                        "path": str(path), "name": pack["title"], "count": 0,
-                                        "external": True, "source": source, "depth": 2,
-                                        "telegram_pack": True, "pack_total": pack["total"],
-                                    }
-                        elif source == "douyin":
-                            for account_folder in sorted(folder.iterdir()):
-                                if account_folder.is_dir() and account_folder.resolve() == account_folder:
-                                    sections[account_folder] = {
-                                        "path": str(account_folder), "name": account_folder.name, "count": 0,
-                                        "external": True, "source": source, "depth": 1,
-                                    }
+                if len(sections) == 1:
+                    del sections[root]
+                staged = root / _LOCAL_STAGING
+                if staged.is_dir() and staged.resolve() == staged:
+                    sections[staged] = {"path": str(staged), "name": "本地表情", "depth": 0, "count": 0}
+                    scan_folders.append((staged, (staged,)))
             for folder in local_folders:
                 if root is not None and folder.is_relative_to(root):
                     continue
@@ -1008,12 +1013,9 @@ class Desktop:
                     for ancestor in ancestors:
                         entry["folders"].append(str(ancestor))
                         sections[ancestor]["count"] += original is not None
-                    if parent != folder and parent in sections and sections[parent].get("external"):
+                    if parent in collection_children and parent.is_relative_to(folder):
                         entry["folders"].append(str(parent))
                         sections[parent]["count"] += original is not None
-                        if sections[parent].get("telegram_pack") and parent.parent in sections:
-                            entry["folders"].append(str(parent.parent))
-                            sections[parent.parent]["count"] += original is not None
             with self._lock:
                 self._files[target] = files
             imported = self._imported_paths(target, files)
@@ -1383,7 +1385,7 @@ def launch(args):
 
             with api._export_session():
                 api._window = webview.create_window(
-                    "QQ & WX · 表情互传",
+                    "表情随行 StickerCarry",
                     html=_desktop_html(),
                     js_api=api,
                     width=1100,

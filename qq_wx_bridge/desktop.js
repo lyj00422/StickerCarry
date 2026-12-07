@@ -396,7 +396,7 @@ function openDirection(id, focus = el('folder-title')) {
   el('direction-toggle').title = directionAction;
   el('direction-toggle').setAttribute('aria-label', `${sourceName} 到 ${platforms[platform].short}，${directionAction}`);
   renderSourceActions();
-  el('add').hidden = accountTransfer || id === 'telegram-to-telegram';
+  el('add').hidden = accountTransfer;
   el('manage-favorites').hidden = publishing || emulator || accountTransfer || external;
   renderTargetConnection();
   el('import-filter').hidden = publishing;
@@ -523,7 +523,7 @@ async function signIn(platform, onSuccess, trigger, refresh = false) {
   }
 }
 
-async function loadLibrary({ openTelegramPack = false } = {}) {
+async function loadLibrary() {
   const current = navigation;
   const request = ++libraryRequest;
   loading = true;
@@ -545,12 +545,6 @@ async function loadLibrary({ openTelegramPack = false } = {}) {
         ) });
       }
       library = { folders, items: stickers };
-    } else if (isExternal() && (target !== 'telegram' || routes[route].source === 'telegram')) {
-      const source = routes[route].source;
-      const scoped = source === 'telegram';
-      const folders = next.folders.filter(item => item.external && (!scoped || item.source === source));
-      const paths = new Set(folders.map(item => item.path));
-      library = { folders, items: next.items.filter(item => item.folders.some(path => paths.has(path))) };
     } else {
       library = next;
     }
@@ -558,11 +552,6 @@ async function loadLibrary({ openTelegramPack = false } = {}) {
     const available = new Set(library.items.filter(item => !item.imported && !item.archive_only).map(item => item.id));
     for (const id of selection) {
       if (!available.has(id)) selection.delete(id);
-    }
-    if (openTelegramPack) {
-      const firstPack = library.folders.find(item => item.telegram_pack && item.count) ||
-        library.folders.find(item => item.telegram_pack);
-      if (firstPack) folder = firstPack.path;
     }
     if (folder && !library.folders.some(item => item.path === folder)) folder = null;
     renderFolders();
@@ -602,7 +591,7 @@ function updateControls() {
   renderSourceActions();
   updateXhsDialogControls();
   const pack = library.folders.find(item => item.path === folder && item.telegram_pack);
-  el('save-telegram-pack').hidden = routes[route].source !== 'telegram' || !pack?.count;
+  el('save-telegram-pack').hidden = !pack?.count;
   el('save-telegram-pack').disabled = locked;
   el('manage-favorites').disabled = busy || favoritesLoading;
   renderTargetConnection();
@@ -884,6 +873,14 @@ async function run(kind, input, preparedStart = null) {
   }
 }
 
+function openResultFolder(path) {
+  if (folder !== path) selection.clear();
+  folder = path;
+  page = 0;
+  setFilter('all');
+  return loadLibrary();
+}
+
 async function finishTask(kind, task) {
   const result = task.result;
   if (kind === 'xhs_import') {
@@ -966,13 +963,7 @@ async function finishTask(kind, task) {
       throw new Error([describe(result.error), ...details].join(' · '));
     }
     const failures = Array.isArray(result.failed) ? result.failed : [];
-    if (result.folder) {
-      if (folder !== result.folder) selection.clear();
-      folder = result.folder;
-      page = 0;
-      setFilter('all');
-      await loadLibrary({ openTelegramPack: result.pack_count != null });
-    }
+    if (result.folder) await openResultFolder(result.folder);
     const previewSummary = result.previews_only ? ` · 仅预览 ${result.previews_only} 张` : '';
     const summary = result.pack_count != null
       ? `已读取 ${result.pack_count} 个贴纸包 · 已缓存原件 ${result.added + result.reused}/${result.total} 张${previewSummary} · 缺失原件 ${result.missing} · 不支持 ${result.unsupported} · 校验失败 ${result.invalid}`
@@ -987,11 +978,10 @@ async function finishTask(kind, task) {
     if (isAccountTransfer() && !result.account) {
       throw new Error('暂时无法识别来源账号，请重新登录后导出。');
     }
-    if (isAccountTransfer() && folder !== result.folder) selection.clear();
-    folder = result.folder;
-    page = 0;
+    await openResultFolder(result.folder);
+  } else {
+    await loadLibrary();
   }
-  await loadLibrary();
   const stopped = result.cancelled ? '已停止 · ' : '';
   const refreshHint = loadFailed ? ' · 表情库刷新失败，请重试' : '';
   if (kind === 'export') {

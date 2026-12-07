@@ -557,6 +557,53 @@ class DesktopUiTests(unittest.TestCase):
                 expect(page.locator(f"#{platform}-node")).to_be_focused()
         self.assertEqual(self.errors, [])
 
+    def test_wechat_and_douyin_exports_open_the_result_then_allow_folder_switching(self):
+        page = self.page
+        page.evaluate("""() => {
+            const api = pywebview.api;
+            const root = 'exports';
+            const wechat = root + '/微信';
+            const douyin = root + '/抖音';
+            const local = {path: 'daily', name: '日常收藏', depth: 0, count: 1};
+            const folders = [{path: root, name: '导出', depth: 0, count: 0}];
+            const items = [{id: 0, name: 'local.png', folders: ['daily']}];
+            api.library = async () => ({folders: [...folders, local], items});
+            function exported(parent, account, label, id, result) {
+                const path = parent + '/' + account;
+                folders.push({path: parent, name: label, depth: 1, count: 1},
+                             {path, name: account, depth: 2, count: 1});
+                items.push({id, name: label + '.png', folders: [root, parent, path]});
+                mock.task = {running: false, result: {...result, folder: path}};
+                return {ok: true};
+            }
+            mock.sessions.wechat = {state: 'succeeded', account: 'wxid_test'};
+            api.export_wechat = async () => exported(wechat, 'wxid_test', '微信', 1,
+                {exported: 1, total: 1, skipped: []});
+            api.open_douyin_login = async () => ({ok: true});
+            api.douyin_login_status = async () => ({state: 'ready', account: '12345'});
+            api.start_douyin_collection = async () => exported(douyin, '账号-12345', '抖音', 2,
+                {ok: true, added: 1, reused: 0, failed: []});
+        }""")
+        self.enter('#to-qq')
+        expect(page.locator('#export')).to_have_class('source-ready')
+        page.locator('#export').click()
+        expect(page.locator('#folder-title')).to_have_text('wxid_test')
+        expect(page.locator('#grid .card')).to_have_count(1)
+        page.locator('#home').click()
+        self.enter('#douyin-to-wechat')
+        page.locator('#export').click()
+        expect(page.locator('#export')).to_have_class('source-ready')
+        page.locator('#export').click()
+        expect(page.locator('#folder-title')).to_have_text('账号-12345')
+        expect(page.locator('#folders [aria-current=true]')).to_have_attribute('data-depth', '2')
+        page.get_by_role('button', name='wxid_test', exact=True).click()
+        expect(page.locator('#folder-title')).to_have_text('wxid_test')
+        page.get_by_role('button', name='导出', exact=True).click()
+        expect(page.locator('#grid .card')).to_have_count(2)
+        page.get_by_role('button', name='全部表情', exact=True).click()
+        expect(page.locator('#grid .card')).to_have_count(3)
+        self.assertEqual(self.errors, [])
+
     def test_telegram_desktop_guide_is_visible_in_source_dialog(self):
         page = self.page
         page.set_viewport_size({"width": 800, "height": 540})
@@ -575,22 +622,29 @@ class DesktopUiTests(unittest.TestCase):
         page = self.page
         page.evaluate("""() => {
             const api = pywebview.api;
-            const group = 'telegram/ordered';
-            const pack = group + '/sample_pack';
+            const root = 'exports';
+            const group = root + '/Telegram';
+            const pack = group + '/ordered/sample_pack';
+            api.choose_folder = async () => ({ok: true, path: 'local'});
             api.library = async () => ({
-                folders: mock.packLoaded ? [
-                    {path: group, name: 'Telegram 已添加贴纸包', external: true,
-                     source: 'telegram', depth: 1, count: 2, pack_total: 3},
-                    {path: pack, name: 'sample_pack', external: true,
-                     source: 'telegram', depth: 2, count: 2, pack_total: 3, telegram_pack: true},
-                    {path: 'local', name: 'Unrelated folder', source: 'local', external: true}
-                ] : [],
-                items: mock.packLoaded ? [
-                    {id: 'sticker', name: 'sample.webp', folders: [group, pack]},
-                    {id: 'animation', name: 'sample.tgs', folders: [group, pack], archive_only: true},
-                    {id: 'preview', name: 'missing.webp', folders: [group, pack], archive_only: true, preview_only: true},
-                    {id: 'unrelated', name: 'unrelated.webp', folders: ['local']}
-                ] : [],
+                folders: [
+                    {path: root, name: '导出', depth: 0, count: 1},
+                    {path: root + '/QQ', name: 'QQ', depth: 1, count: 1},
+                    ...(mock.packLoaded ? [
+                        {path: group, name: 'Telegram', depth: 1, count: 2},
+                        {path: pack, name: 'sample_pack', depth: 2, count: 2, pack_total: 3, telegram_pack: true},
+                    ] : []),
+                    {path: 'local', name: '日常收藏', depth: 0, count: 1},
+                ],
+                items: [
+                    {id: 'qq', name: 'qq.webp', folders: [root, root + '/QQ']},
+                    ...(mock.packLoaded ? [
+                        {id: 'sticker', name: 'sample.webp', folders: [root, group, pack]},
+                        {id: 'animation', name: 'sample.tgs', folders: [root, group, pack], archive_only: true},
+                        {id: 'preview', name: 'missing.webp', folders: [root, group, pack], archive_only: true, preview_only: true},
+                    ] : []),
+                    {id: 'local', name: 'local.webp', folders: ['local']},
+                ],
             });
             api.import_external = async (...args) => {
                 mock.calls.push(args);
@@ -621,9 +675,18 @@ class DesktopUiTests(unittest.TestCase):
         expect(page.locator("#telegram-unlock-dialog")).to_be_hidden()
         expect(page.locator("#source-telegram-fields")).to_contain_text("读取时会在此窗口询问")
         page.locator("#read-source-pack").click()
-        expect(page.locator("#folder-title")).to_have_text("sample_pack（已缓存 2/3）")
+        expect(page.locator("#folder-title")).to_have_text("Telegram")
         expect(page.locator("#message")).to_contain_text("仅预览 1 张")
-        expect(page.get_by_role("button", name="Unrelated folder")).to_have_count(0)
+        expect(page.locator("#folders [aria-current=true]")).to_have_attribute("data-depth", "1")
+        page.locator("#add").click()
+        expect(page.locator("#folder-title")).to_have_text("日常收藏")
+        expect(page.locator(".card")).to_have_count(1)
+        page.get_by_role("button", name="导出", exact=True).click()
+        expect(page.locator(".card")).to_have_count(4)
+        page.get_by_role("button", name="全部表情", exact=True).click()
+        expect(page.locator(".card")).to_have_count(5)
+        page.get_by_role("button", name="sample_pack（2/3）", exact=True).click()
+        expect(page.locator("#folder-title")).to_have_text("sample_pack（已缓存 2/3）")
         animation = page.get_by_role("img", name="sample.tgs · 随贴纸包保存为 ZIP")
         expect(animation.locator("img")).to_be_visible()
         preview = page.get_by_role("img", name="missing.webp · 仅预览")
@@ -651,8 +714,8 @@ class DesktopUiTests(unittest.TestCase):
             }'''))
         expect(page.locator('#source-dialog')).to_be_visible()
         page.locator('#read-source-pack').click()
-        expect(page.locator('#folder-title')).to_have_text('sample_pack（已缓存 2/3）')
-        expect(page.get_by_role('button', name='Unrelated folder')).to_have_count(0)
+        expect(page.locator('#folder-title')).to_have_text('Telegram')
+        expect(page.get_by_role('button', name='日常收藏')).to_be_visible()
         expect(page.locator("#import-filter")).to_be_hidden()
         page.set_viewport_size({"width": 800, "height": 540})
         token = page.get_by_label("Bot Token", exact=True)
@@ -685,7 +748,7 @@ class DesktopUiTests(unittest.TestCase):
         expect(page.locator("#telegram-target-token")).to_have_value("")
         self.assertEqual(page.evaluate("mock.calls"), [
             ["telegram", "desktop_packs", ""],
-            ["save", "telegram/ordered/sample_pack"],
+            ["save", "exports/Telegram/ordered/sample_pack"],
             ["telegram", "desktop_packs", ""],
             [["sticker"], "fixture-token", "123456", "试用"],
         ])

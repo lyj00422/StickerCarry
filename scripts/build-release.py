@@ -15,7 +15,7 @@ from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 from build_qq_runtime import stage_qq_runtime, verify_node_zip
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_NAME = "WeChat-QQ-Sticker"
+APP_NAME = "StickerCarry"
 WEBVIEW2_INSTALLER = "MicrosoftEdgeWebview2Setup.exe"
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 PYTHON_METADATA = {
@@ -158,11 +158,11 @@ def build_release(node_zip, installer, staging, version):
         check=True,
     )
     stage_qq_runtime(node_zip, app / "runtime" / "qq", staging / "node-tools")
-    for name in ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+    for name in ("README.md", "README.en.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, app / name)
     images = app / "docs" / "images"
     images.mkdir(parents=True)
-    for name in ("direction-picker.png", "sticker-selection.png", "favorites-management.png"):
+    for name in ("stickercarry.png", "direction-picker.png", "sticker-selection.png", "favorites-management.png"):
         shutil.copy2(ROOT / "docs" / "images" / name, images / name)
     for name in ("LICENSE_PYTHON.txt", "LICENSE.txt", "LICENSE"):
         source = Path(sys.base_prefix) / name
