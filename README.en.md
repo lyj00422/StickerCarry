@@ -4,6 +4,13 @@
 
 # StickerCarry
 
+![Stable release](https://img.shields.io/github/v/release/lyj00422/StickerCarry?style=flat-square&color=4c1)
+![Windows 10 / 11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4?style=flat-square)
+![Main application: Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-997000?style=flat-square)
+![Native WeChat module: Rust 1.93.1](https://img.shields.io/badge/Rust-1.93.1-b64a1b?style=flat-square)
+![QQ worker: Node.js 24.16.0](https://img.shields.io/badge/Node.js-24.16.0-3c803b?style=flat-square)
+![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-8250a4?style=flat-square)
+
 **Take your favorite stickers with you when you switch apps or accounts.**
 
 Transfer stickers in batches, or reorder and bulk-delete your QQ and WeChat favorites.

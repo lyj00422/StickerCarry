@@ -4,6 +4,13 @@
 
 # 表情随行 StickerCarry
 
+![正式版本](https://img.shields.io/github/v/release/lyj00422/StickerCarry?style=flat-square&color=4c1)
+![Windows 10 / 11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4?style=flat-square)
+![主程序：Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-997000?style=flat-square)
+![微信原生模块：Rust 1.93.1](https://img.shields.io/badge/Rust-1.93.1-b64a1b?style=flat-square)
+![QQ 组件：Node.js 24.16.0](https://img.shields.io/badge/Node.js-24.16.0-3c803b?style=flat-square)
+![许可证：GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-8250a4?style=flat-square)
+
 **换平台或换账号，把收藏的表情一起带走。**
 
 批量迁移表情，也能给 QQ 和微信收藏排序、批量删除。
