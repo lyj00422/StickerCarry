@@ -1,17 +1,14 @@
 import hashlib
 import json
-import os
-import sys
 import tempfile
 import unittest
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock, patch
-from zipfile import ZipFile
 
 from PIL import Image, ImageDraw
 
-from qq_wx_bridge import external_source, xhs_device, xhs_import, xhs_profile
+from qq_wx_bridge import xhs_device, xhs_import, xhs_profile
 from qq_wx_bridge.cli import build_parser
 from qq_wx_bridge.desktop import Desktop
 from qq_wx_bridge.sticker_api import StickerApiError
@@ -61,10 +58,8 @@ class FakeTransport:
         self.albums = []
 
     def dump_xml(self):
-        width = 1920
-        height = 1080
         plus = node("+", "添加", "com.xingin.xhs:id/add", "android.widget.ImageView",
-                    "true", f"[1500,700][1800,1000]")
+                    "true", "[1500,700][1800,1000]")
         if self.state == "panel":
             return page(node("已添加的表情", "", "com.xingin.xhs:id/title", "",
                              "false", "[0,0][400,80]"), plus)
@@ -388,91 +383,6 @@ class ImportFlowTests(unittest.TestCase):
             self.assertEqual(result["error"], "target_device_changed")
             self.assertEqual(result["done"], 1)
             self.assertEqual(result["pending"], ["0002.png"])
-
-
-class ExportManifestTests(unittest.TestCase):
-    def test_device_saved_export_writes_originals_and_manifest_to_user_selected_zip(self):
-        with tempfile.TemporaryDirectory() as name:
-            root = Path(name).resolve()
-            work = root / "work"
-            work.mkdir()
-            output = root / "device-export.zip"
-            data = sample(root / "sticker.png")
-            desktop = Desktop(build_parser().parse_args([
-                "desktop", "--work-dir", str(work), "--exports", str(root / "exports"),
-            ]))
-            desktop._window = Mock()
-            desktop._window.create_file_dialog.return_value = [str(output)]
-            desktop._xhs_target = {"serial": "127.0.0.1:16384"}
-            desktop._xhs_export_state = {
-                "serial": "127.0.0.1:16384", "adb_path": "adb.exe",
-                "account_identity": "account-hash", "before": set(),
-            }
-            remote = "/sdcard/Pictures/sticker.png"
-
-            def pull(_adb, _serial, _remote, destination):
-                Path(destination).write_bytes(data)
-                return Path(destination)
-
-            with patch.dict(sys.modules, {"webview": Mock(FileDialog=Mock(SAVE=1))}), \
-                    patch.object(xhs_device, "indexed_media", return_value={remote}), \
-                    patch.object(xhs_device, "pull_media", side_effect=pull):
-                self.assertTrue(desktop.export_xhs_saved()["ok"])
-                desktop._worker.join(5)
-            result = desktop.task()["result"]
-            self.assertTrue(result["ok"])
-            with ZipFile(output) as archive:
-                self.assertEqual(archive.read("0001.png"), data)
-                manifest = json.loads(archive.read("manifest.json"))
-            self.assertEqual(manifest["kind"], "device_saved_media")
-            self.assertEqual(manifest["items"][0]["sha256"], hashlib.sha256(data).hexdigest())
-            desktop._qq_bridge.close()
-
-    def test_originals_zip_contains_images_manifest_and_can_be_reused_as_a_local_source(self):
-        with tempfile.TemporaryDirectory() as name:
-            root = Path(name).resolve()
-            work = root / "work"
-            work.mkdir()
-            source = root / "one.png"
-            data = sample(source)
-            staged = xhs_import.prepare_originals(
-                work / "xhs-imports", [source], account_label="account",
-                account_identity="abc123", serial="serial", app_version="9.33.4",
-                should_stop=lambda: False, on_progress=lambda *_: None,
-            )
-            manifest_path = Path(staged["folder"]) / "manifest.json"
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            manifest["items"][0]["status"] = "confirmed"
-            manifest["items"][0]["submitted"] = True
-            xhs_import.write_manifest(Path(staged["folder"]), manifest)
-
-            desktop = Desktop(build_parser().parse_args([
-                "desktop", "--work-dir", str(work), "--exports", str(root / "exports"),
-            ]))
-            zip_path = root / "originals.zip"
-            desktop._window = Mock()
-            desktop._window.create_file_dialog.return_value = [str(zip_path)]
-            self.assertTrue(desktop.save_xhs_originals()["ok"])
-            desktop._worker.join(5)
-            self.assertTrue(desktop.task()["result"]["ok"])
-            with ZipFile(zip_path) as archive:
-                names = archive.namelist()
-                self.assertTrue(any(name.endswith("manifest.json") for name in names))
-                image_name = next(name for name in names if name.endswith(".png"))
-                self.assertEqual(archive.read(image_name), data)
-                saved_manifest = json.loads(
-                    archive.read(next(name for name in names if name.endswith("manifest.json")))
-                )
-                self.assertEqual(saved_manifest["items"][0]["sha256"],
-                                 hashlib.sha256(data).hexdigest())
-            result = external_source.collect(
-                "local", root / "reused", paths=(zip_path,),
-                should_stop=lambda: False, on_progress=Mock(),
-            )
-            self.assertEqual(result["added"], 1)
-            self.assertEqual((root / "reused" / next((root / "reused").iterdir()).name).read_bytes(),
-                             data)
-            desktop._qq_bridge.close()
 
 
 class DesktopDeviceTests(unittest.TestCase):

@@ -21,7 +21,7 @@
         <!-- platform-icons.svg -->
         <p id="bridge-status" class="sr-only" role="status">正在连接桌面组件…</p>
         <div id="route-diagram" class="route-diagram">
-          <svg class="route-lines" viewBox="0 0 820 380" aria-hidden="true"></svg>
+          <svg class="route-lines" viewBox="0 0 820 465" aria-hidden="true"></svg>
           <div id="route-nodes"></div>
           <div id="route-arrows"></div>
         </div>
@@ -139,9 +139,7 @@
         </span>
         <span class="session-chevron" aria-hidden="true">›</span>
       </button>
-      <button id="douyin-target-settings" class="quiet" type="button" hidden>抖音导入助手</button>
       <button id="xhs-target-settings" class="quiet" type="button" aria-haspopup="dialog" hidden>连接 MuMu</button>
-      <button id="xhs-open-export" class="quiet" type="button" aria-haspopup="dialog" hidden>小红书导出</button>
       <div id="telegram-target-settings" class="telegram-target-settings role-target" hidden>
         <div class="session-label">
           <span class="session-role">导入</span>
@@ -154,21 +152,6 @@
         <input id="telegram-target-token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 Bot Token">
       </div>
     </div>
-    <dialog id="douyin-import-dialog" aria-labelledby="douyin-import-title">
-      <h2 id="douyin-import-title">抖音导入助手</h2>
-      <div class="source-form">
-        <p>准备好原图后，把文件复制到手机相册。如果手机抖音的收藏面板提供「从相册添加」，用同一账号选图并确认。</p>
-        <p>电脑扫码后可在添加前后读取收藏，核对本批表情。</p>
-        <button id="douyin-open-web" type="button">扫码登录抖音以核验收藏</button>
-        <button id="douyin-samples" type="button">准备测试 PNG 和 GIF</button>
-        <label id="douyin-folder-label" for="douyin-folder" hidden>本批原图保存位置</label>
-        <input id="douyin-folder" readonly hidden>
-        <button id="douyin-baseline" type="button" disabled>读取添加前的收藏</button>
-        <button id="douyin-verify" type="button" disabled>添加后核验收藏</button>
-        <p id="douyin-import-status" role="status"></p>
-      </div>
-      <form class="account-dialog-actions" method="dialog"><button class="quiet" type="submit">关闭</button></form>
-    </dialog>
     <dialog id="xhs-device-dialog" aria-labelledby="xhs-device-title">
       <h2 id="xhs-device-title">导入到小红书</h2>
       <ol class="field-steps">
@@ -210,17 +193,6 @@
     <dialog id="xhs-help-dialog" aria-labelledby="xhs-help-title">
       <h2 id="xhs-help-title"></h2>
       <p id="xhs-help-text"></p>
-      <form class="account-dialog-actions" method="dialog"><button class="quiet" type="submit">关闭</button></form>
-    </dialog>
-    <dialog id="xhs-export-dialog" aria-labelledby="xhs-export-title">
-      <h2 id="xhs-export-title">小红书导出</h2>
-      <div class="source-form">
-        <p id="xhs-export-hint">从 MuMu 收集表情前，请先连接设备并打开「已添加的表情」面板。</p>
-        <button id="xhs-export-baseline" type="button" disabled>记录相册，开始导出</button>
-        <p id="xhs-export-status" class="xhs-feedback" role="status"></p>
-        <button id="xhs-export-collect" type="button" disabled>收集刚保存的表情</button>
-        <button id="xhs-save-originals" class="quiet" type="button">保存本工具导入原件 ZIP</button>
-      </div>
       <form class="account-dialog-actions" method="dialog"><button class="quiet" type="submit">关闭</button></form>
     </dialog>
     <dialog id="source-dialog" aria-labelledby="source-dialog-title">

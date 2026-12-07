@@ -5,7 +5,7 @@
 - 迁移关系图的平台标识来自 [Simple Icons](https://github.com/simple-icons/simple-icons)（CC0-1.0）。品牌标识归各自权利人所有。
 - - Telegram Desktop 本地缓存解密和贴纸格式识别改编自 OhMyMeme `src/tg_stickers.py`，上游版本固定为 `5abe8bbfacbdbd5cf135c6d5113a912bd03cfaa7`。应用只读取本机缓存，不连接 Telegram 服务或修改 Telegram 资料。 [固定上游版本](https://github.com/OhMyMeme/OhMyMeme/tree/5abe8bbfacbdbd5cf135c6d5113a912bd03cfaa7) · [GPL-3.0 许可](https://github.com/OhMyMeme/OhMyMeme/blob/5abe8bbfacbdbd5cf135c6d5113a912bd03cfaa7/LICENSE)
 
-- 小红书 MuMu 安卓导入的设备发现、Android XML 定位、页面校验和导入流程参考 [magofficinalis/wechat-sticker-mover](https://github.com/magofficinalis/wechat-sticker-mover) 的 `xhs_importer`（GPL-3.0）。本项目只迁移必要的设备、profile、XML 和 engine 逻辑，不复制其 GUI，并沿用本项目 GPL-3.0。小红书设备端导出只回收用户经官方 App 保存到设备相册的新增文件，不读取网页接口或账号历史收藏。
+- 小红书 MuMu 安卓导入的设备发现、Android XML 定位、页面校验和导入流程参考 [magofficinalis/wechat-sticker-mover](https://github.com/magofficinalis/wechat-sticker-mover) 的 `xhs_importer`（GPL-3.0）。本项目只迁移必要的设备、profile、XML 和 engine 逻辑，不复制其 GUI，并沿用本项目 GPL-3.0。
 - 安卓 UI 自动化使用 [uiautomator2](https://github.com/openatx/uiautomator2)（MIT）和 [adbutils](https://github.com/openatx/adbutils)（MIT）。MuMu、小红书及相关标识归各自权利人所有，本项目不隶属于其发行方。
 - 抖音来源使用 curl_cffi，Windows 包会附上其安装元数据中的许可声明。 [curl_cffi](https://github.com/lexiforest/curl_cffi)
 - 微信扩展使用 agent-wechat v3.8.0。本仓库在 `native/wechat` 内维护所需 Rust 源码，附上游提交、原始路径和本地改动说明。扩展的许可和第三方声明随 wheel 安装，Windows 包中的 `licenses/python/qqwx_native-*.dist-info/licenses/` 提供同样的声明。 [微信源码说明](native/wechat/UPSTREAM.md) · [agent-wechat 源码（MIT）](https://github.com/thisnick/agent-wechat/tree/d407cde70538183df5bae6b0c23381e4570235c3)

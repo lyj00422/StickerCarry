@@ -9,8 +9,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
-import time
 from io import BytesIO
 from pathlib import Path
 
@@ -468,21 +466,6 @@ def indexed_media(adb_path, serial):
         allow_failure=True,
     )
     return parse_media_paths(output)
-
-
-def pull_media(adb_path, serial, remote, local):
-    """Copy one shared-storage image to a caller-owned local path."""
-    normalized = _normalize_media_path(remote)
-    if not (normalized.startswith("/sdcard/DCIM/") or normalized.startswith("/sdcard/Pictures/")):
-        raise StickerApiError("xhs_export_path_invalid")
-    destination = Path(local).resolve()
-    if destination.exists() or destination.parent.resolve() != destination.parent:
-        raise StickerApiError("xhs_export_path_invalid")
-    _run(adb_path, ("pull", normalized, str(destination)), serial=serial, timeout=90)
-    if not destination.is_file() or destination.stat().st_size > 20 * 1024 * 1024:
-        destination.unlink(missing_ok=True)
-        raise StickerApiError("xhs_sticker_unavailable")
-    return destination
 
 
 def visible_media(adb_path, serial, remote_paths):

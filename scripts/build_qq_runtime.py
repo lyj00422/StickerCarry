@@ -3,6 +3,7 @@
 import argparse
 from base64 import b64decode
 import hashlib
+import json
 from io import BytesIO
 from pathlib import Path
 import shutil
@@ -64,6 +65,7 @@ def stage_qq_runtime(node_zip, runtime, tools):
     ]
     subprocess.run([*npm, "--include=dev"], cwd=compiler, check=True)
     subprocess.run([*npm, "--omit=dev"], cwd=runtime, check=True)
+    prune_dev_files(runtime)
 
     source = SOURCE / "napuketto"
     output = runtime / "napuketto"
@@ -84,6 +86,21 @@ def stage_qq_runtime(node_zip, runtime, tools):
     for name in ("package.json", "releases.json"):
         shutil.copy2(source / "loader" / name, output / "loader")
     stage_windows_assets(output / "loader")
+
+
+def prune_dev_files(runtime):
+    packages = json.loads((runtime / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    for name in packages:
+        if not name.startswith("node_modules/"):
+            continue
+        package = runtime / name
+        extras = (".github", ".husky", "test", "tests", "types/tests", "benchmarks", "examples", "docs")
+        if name == "node_modules/zod":
+            extras += ("src",)
+        for extra in extras:
+            path = package / extra
+            if path.is_dir():
+                shutil.rmtree(path)
 
 
 def stage_windows_assets(loader):

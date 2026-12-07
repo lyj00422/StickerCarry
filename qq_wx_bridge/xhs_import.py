@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from PIL import Image, UnidentifiedImageError
 
-from . import xhs_device, xhs_profile
+from . import xhs_profile
 from .external_source import IMAGE_EXTENSIONS
 from .qq_source import image_format
 from .sticker_api import MAX_SOURCE_BYTES, StickerApiError
@@ -494,48 +494,3 @@ def import_files(
             if any(item["frames"] > 1 for item in manifest["items"]) else ""
         ),
     }
-
-
-def load_confirmed_originals(parent):
-    """Collect confirmed originals from every persistent import manifest."""
-    parent = Path(parent)
-    if parent.resolve() != parent and parent.exists():
-        raise StickerApiError("xhs_staging_invalid")
-    if not parent.is_dir():
-        return []
-    found = []
-    for folder in sorted(parent.iterdir()):
-        if not folder.is_dir() or not folder.name.startswith("XHSImport_"):
-            continue
-        if folder.resolve() != folder:
-            continue
-        try:
-            manifest = read_manifest(folder)
-        except StickerApiError:
-            continue
-        token = manifest.get("token")
-        if token != folder.name[len("XHSImport_"):]:
-            continue
-        for item in manifest.get("items", []):
-            if item.get("status") != "confirmed":
-                continue
-            try:
-                remote_file(manifest.get("remoteDirectory", ""), item.get("name"))
-            except StickerApiError:
-                continue
-            path = folder / "originals" / item["name"]
-            if path.resolve() != path or not path.is_file():
-                continue
-            found.append({
-                "path": path,
-                "name": item["name"],
-                "token": token,
-                "accountLabel": manifest.get("accountLabel", ""),
-                "accountIdentity": manifest.get("accountIdentity", ""),
-                "serial": manifest.get("serial", ""),
-                "sha256": item.get("sha256", ""),
-                "format": item.get("format", ""),
-                "frames": item.get("frames", 1),
-                "status": item["status"],
-            })
-    return found

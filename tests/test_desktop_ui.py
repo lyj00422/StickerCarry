@@ -235,8 +235,7 @@ class DesktopUiTests(unittest.TestCase):
         expect(setup).to_be_visible()
         expect(setup).to_contain_text("下载安装并启动 MuMu")
         expect(page.locator("#xhs-open-manual")).to_be_hidden()
-        expect(page.locator("#xhs-open-export")).to_be_visible()
-        expect(page.locator("#xhs-export-baseline")).to_be_hidden()
+        expect(page.locator("#xhs-target-settings")).to_be_visible()
         self.assertEqual(page.evaluate("mock.xhsCalls"), [])
         page.locator("#xhs-discover").click()
         expect(setup).to_be_hidden()
@@ -256,6 +255,9 @@ class DesktopUiTests(unittest.TestCase):
         expect(setup).to_be_hidden()
         expect(manual).to_be_visible()
         expect(page.locator("#xhs-select-device")).to_be_disabled()
+        expect(page.locator("#xhs-find-devices")).to_be_disabled()
+        adb = r"C:\MuMu\shell\adb.exe"
+        page.locator("#xhs-adb-path").fill(adb)
         page.locator("#xhs-endpoint").fill("127.0.0.1:16384")
         page.locator("#xhs-find-devices").click()
         expect(page.locator("#xhs-manual-status")).to_contain_text("请选择要连接的设备")
@@ -264,7 +266,7 @@ class DesktopUiTests(unittest.TestCase):
         expect(manual).to_be_hidden()
         expect(page.locator("#register")).to_be_enabled()
         self.assertEqual(page.evaluate("mock.xhsCalls.slice(2)"), [
-            ["discover", "", "127.0.0.1:16384"], ["connect", "second", "", "127.0.0.1:16384"],
+            ["discover", adb, "127.0.0.1:16384"], ["connect", "second", adb, "127.0.0.1:16384"],
         ])
         self.assertEqual(self.errors, [])
 
@@ -272,26 +274,43 @@ class DesktopUiTests(unittest.TestCase):
         page = self.page
         expect(page.get_by_role("banner")).to_have_count(0)
         welcome = page.locator("#welcome")
-        expect(welcome.get_by_role("button")).to_have_count(18)
+        expect(welcome.get_by_role("button")).to_have_count(16)
         expect(welcome.get_by_role("heading", name="选择迁移方向")).to_be_visible()
         expect(welcome.locator(".route-node small")).to_have_text([
             "抖音", "小红书", "QQ账号互传", "微信账号互传", "Telegram账号互传",
         ])
+        expect(welcome.locator(".route-stroke:not(.unavailable)")).to_have_count(13)
+        expect(welcome.locator(".route-arrow")).to_have_count(13)
+        expect(welcome.locator(".route-muted-arrow")).to_have_count(7)
+        unavailable = welcome.locator(".route-stroke.unavailable")
+        self.assertEqual(set(unavailable.evaluate_all("lines => lines.map(line => line.dataset.direction)")), {
+            "qq/douyin", "wechat/douyin", "telegram/douyin", "xiaohongshu/douyin",
+            "xiaohongshu/qq", "xiaohongshu/wechat", "xiaohongshu/telegram",
+        })
+        expect(welcome.locator(".legend-unavailable")).to_have_text("暂不支持")
+        expect(unavailable.first).to_have_css("pointer-events", "none")
         for platform in ("QQ", "微信", "Telegram"):
-            expect(welcome.get_by_role("button", name=f"{platform}账号互传")).to_have_text(f"{platform}账号互传")
-        expect(welcome.locator(".route-node")).to_have_count(5)
-        expect(welcome.locator(".route-stroke.unavailable")).to_have_count(5)
-        for platform in ("QQ", "微信", "Telegram"):
-            expect(welcome.get_by_role("button", name=f"{platform} 到 抖音")).to_be_visible()
+            expect(welcome.get_by_role("button", name=f"{platform}账号互传")).to_be_visible()
+        for platform in ("QQ", "微信", "Telegram", "小红书"):
+            expect(welcome.get_by_role("button", name=f"抖音 到 {platform}", exact=True)).to_be_visible()
+        expect(welcome.locator('[data-route$="-to-douyin"]')).to_have_count(0)
+        expect(welcome.locator('[data-route^="xiaohongshu-to-"]')).to_have_count(0)
+        for selector in ('#douyin-import-dialog', '#xhs-export-dialog', '#source-xhs-fields'):
+            expect(page.locator(selector)).to_have_count(0)
         for size in ({"width": 800, "height": 540}, {"width": 390, "height": 844}):
             page.set_viewport_size(size)
-            expect(welcome.locator(".route-map")).to_be_in_viewport(ratio=.6)
+            expect(welcome.locator(".route-map")).to_be_in_viewport(ratio=.9)
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth === innerWidth"))
             self.assertTrue(welcome.locator(".route-arrow").evaluate_all("""arrows => arrows.every(arrow => {
-                const rect = arrow.getBoundingClientRect();
-                if (rect.x + rect.width / 2 < 0 || rect.x + rect.width / 2 > innerWidth) return true;
-                return arrow.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+                const {x, y, width, height} = arrow.getBoundingClientRect();
+                const point = [x + width / 2, y + height / 2];
+                const map = arrow.closest('.route-map').getBoundingClientRect();
+                if (point[0] <= map.left || point[0] >= map.right) return true;
+                return arrow.contains(document.elementFromPoint(...point));
             })"""))
         page.set_viewport_size({"width": 1100, "height": 740})
+        graph = welcome.locator(".route-diagram").bounding_box()
+        self.assertGreater(graph["height"] / graph["width"], .55)
         qq_to_wechat = welcome.get_by_role("button", name="QQ 到 微信", exact=True)
         qq_to_wechat.hover()
         expect(welcome.locator("#route-preview")).to_have_text("QQ → 微信")
@@ -299,10 +318,6 @@ class DesktopUiTests(unittest.TestCase):
         expect(page.locator("#workspace")).to_be_visible()
         expect(page.get_by_role("banner")).to_have_count(0)
         expect(page.locator("#workspace")).to_have_css("background-image", "none")
-        self.assertEqual(
-            page.locator("#welcome").evaluate("el => getComputedStyle(el).backgroundColor"),
-            page.locator("#workspace").evaluate("el => getComputedStyle(el).backgroundColor"),
-        )
         expect(page.locator("#folders [aria-current=true]")).to_have_count(0)
         expect(page.locator("#folder-title")).to_have_text("选择文件夹")
         expect(page.locator("#register-all")).to_be_disabled()
@@ -493,7 +508,6 @@ class DesktopUiTests(unittest.TestCase):
                         return { ok: true };
                     };
                 }""", [platform, account_from])
-                route = f"#{platform}-to-{platform}"
                 page.locator(f"#{platform}-node").click()
                 expect(page.locator('#export')).to_have_class('source-ready')
                 expect(page.locator("#workspace")).to_be_visible()
@@ -541,51 +555,6 @@ class DesktopUiTests(unittest.TestCase):
                 ])
                 page.locator("#home").click()
                 expect(page.locator(f"#{platform}-node")).to_be_focused()
-        self.assertEqual(self.errors, [])
-
-    def test_douyin_assistant_prepares_selected_files_and_checks_the_collection(self):
-        page = self.page
-        page.evaluate("""() => {
-          const api = window.pywebview.api;
-          const readLibrary = api.library;
-          api.library = async target => {
-            const data = await readLibrary(target);
-            data.folders[2].platform = 'qq';
-            data.folders[3].platform = 'qq';
-            return data;
-          };
-          api.open_douyin_import = async () => { mock.calls.push(['open_douyin_import']); return {ok: true}; };
-          api.prepare_douyin_import = async ids => {
-            mock.calls.push(['prepare_douyin_import', ids]);
-            mock.task = {running: false, result: {ok: true, folder: 'Downloads/Douyin-fixture', done: 1, failed: []}};
-            return {ok: true};
-          };
-          api.check_douyin_import = async before => {
-            mock.calls.push(['check_douyin_import', before]);
-            mock.task = {running: false, result: before ? {ok: true, account: 'fixture'} :
-                {ok: true, confirmed: [], pending: ['0001.gif']}};
-            return {ok: true};
-          };
-        }""")
-        self.enter('#qq-to-douyin')
-        page.locator('#douyin-target-settings').click()
-        page.locator('#douyin-open-web').click()
-        expect(page.locator('#douyin-import-status')).to_contain_text('请在抖音官方窗口登录')
-        page.get_by_role('button', name='关闭', exact=True).click()
-        expect(page.get_by_role('button', name='日常收藏', exact=True)).to_have_count(0)
-        page.get_by_role('button', name='123456789', exact=True).click()
-        page.locator('.card').first.click()
-        page.locator('#register').click()
-        expect(page.locator('#douyin-folder')).to_have_value('Downloads/Douyin-fixture')
-        expect(page.locator('#douyin-verify')).to_be_disabled()
-        page.locator('#douyin-baseline').click()
-        expect(page.locator('#douyin-import-status')).to_contain_text('fixture')
-        page.locator('#douyin-verify').click()
-        expect(page.locator('#douyin-import-status')).to_contain_text('待在目标面板核对 0001.gif')
-        self.assertEqual(page.evaluate('mock.calls'), [
-            ['open_douyin_import'], ['prepare_douyin_import', [0]],
-            ['check_douyin_import', True], ['check_douyin_import', False],
-        ])
         self.assertEqual(self.errors, [])
 
     def test_telegram_desktop_guide_is_visible_in_source_dialog(self):
