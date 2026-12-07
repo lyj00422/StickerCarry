@@ -1886,9 +1886,39 @@ el('clear').addEventListener('click', () => {
   updateSelection();
   if (moveFocus) (el('select-folder').disabled ? el('grid-wrap') : el('select-folder')).focus();
 });
+async function notifyUpdate() {
+  let release;
+  try {
+    release = await api().check_for_update();
+  } catch {
+    return;
+  }
+  if (!release) return;
+  while (busy || document.querySelector('dialog[open]') || !el('sign-in').hidden) await wait(500);
+  const dialog = el('update-dialog');
+  const button = el('update-open');
+  setText('update-version', `当前版本 ${release.current}，新版本 ${release.tag}。`);
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      if (await api().open_release(release.tag)) {
+        dialog.close();
+        return;
+      }
+    } catch {
+      // Leave the prompt open so the user can retry.
+    } finally {
+      button.disabled = false;
+    }
+    el('update-error').hidden = false;
+  });
+  dialog.showModal();
+}
+
 window.addEventListener('pywebviewready', () => {
   document.querySelectorAll('.platform-node-hit, .route-arrow').forEach(button => { button.disabled = false; });
   updateSourceDialog();
   setText('bridge-status', '');
   for (const platform of Object.keys(sessions)) void watchConnection(platform);
+  void notifyUpdate();
 }, { once: true });

@@ -266,6 +266,15 @@
       </div>
     </dialog>
   </main>
+  <dialog id="update-dialog" aria-labelledby="update-dialog-title">
+    <h2 id="update-dialog-title">发现新版本</h2>
+    <p id="update-version"></p>
+    <div class="account-dialog-actions">
+      <form method="dialog"><button class="quiet" type="submit">稍后</button></form>
+      <button id="update-open" class="primary" type="button">查看发布页</button>
+    </div>
+    <p id="update-error" role="status" hidden>无法打开浏览器，请稍后重试。</p>
+  </dialog>
   <script>/* desktop.js */</script>
 </body>
 </html>

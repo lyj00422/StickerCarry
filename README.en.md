@@ -38,6 +38,7 @@ The desktop interface is currently in Simplified Chinese.
 - **Use a local image folder:** Click `+` beside the folder list and choose a folder. StickerCarry remembers its path between launches and lists it separately from **Exports** (`导出`). It does not copy or delete the originals. **All Stickers** (`全部表情`) combines current exports and images in added folders. QQ and WeChat same-platform account transfers show only that platform's account exports.
 - **Read Douyin or Telegram stickers:** Sign in to Douyin to read your favorites, or read sticker packs already cached by Telegram Desktop on this PC.
 - **Import into Xiaohongshu or create a Telegram pack:** Xiaohongshu imports use the MuMu emulator. After creating a Telegram pack, open the generated link to add it. Follow the prompts in the app.
+- **Update notifications:** On startup, the app checks GitHub for a newer stable release. It can open the release page, but does not download or install updates automatically.
 - **Missing WebView2:** Follow the startup prompt to install it. You do not need to install Python or Node.js separately.
 - **Keep exported originals:** The portable app exports next to the EXE in `导出`. If that folder already exists, the current session uses `导出\本次导出-<random suffix>` instead. Folders are created as needed:
 

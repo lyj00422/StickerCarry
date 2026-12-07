@@ -447,7 +447,8 @@ dialog h2 { font-size: 1.125rem; }
 .cookie-note { color: var(--muted); font-size: .8125rem; }
 .source-local-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 #read-source-collection { justify-self: start; }
-#account-dialog-status { margin-block: .5rem 1.25rem; color: var(--muted); overflow-wrap: anywhere; }
+#account-dialog-status, #update-version { margin-block: .5rem 1.25rem; color: var(--muted); overflow-wrap: anywhere; }
+#update-error { margin-block-start: .75rem; }
 .account-dialog-actions { display: flex; gap: .5rem; justify-content: end; }
 #favorites-wrap { min-height: 0; overflow: auto; padding: .625rem var(--gutter); scrollbar-width: thin; }
 #favorites-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--tile-min)), 1fr)); gap: var(--tile-gap); margin: 0; padding: 0; list-style: none; }

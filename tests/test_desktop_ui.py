@@ -18,6 +18,9 @@ const mock = window.mock = {
 };
 window.pywebview = { api: {
   connection: async platform => mock.sessions[platform],
+  check_for_update: async () => new URLSearchParams(location.search).has('new-release')
+    ? { current: '1.0.0', tag: 'v1.1.0' } : null,
+  open_release: async tag => { mock.calls.push(['open_release', tag]); return true; },
   login: async () => mock.sessions.wechat,
   login_qq: async () => mock.sessions.qq,
   logout: async platform => {
@@ -119,6 +122,19 @@ class DesktopUiTests(unittest.TestCase):
         expect(self.page.locator(route)).to_be_enabled(timeout=2000)
         self.page.locator(route).click()
         expect(self.page.locator("#workspace")).to_be_visible()
+
+    def test_startup_notifies_about_a_new_release_and_opens_its_page(self):
+        page = self.page
+        expect(page.locator('#wechat')).to_be_enabled()
+        expect(page.get_by_role('dialog', name='发现新版本')).to_be_hidden()
+        page.goto(page.url + '?new-release')
+        update = page.get_by_role('dialog', name='发现新版本')
+        expect(update).to_be_visible()
+        expect(update).to_contain_text('当前版本 1.0.0，新版本 v1.1.0。')
+        update.get_by_role('button', name='查看发布页').click()
+        expect(update).to_be_hidden()
+        self.assertEqual(page.evaluate('mock.calls'), [['open_release', 'v1.1.0']])
+        self.assertEqual(self.errors, [])
 
     def test_qq_refresh_hides_old_code_until_new_code_arrives(self):
         self.enter("#to-qq")

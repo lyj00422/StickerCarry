@@ -20,7 +20,7 @@ from PIL import Image, ImageOps
 
 from . import (
     douyin_source, external_source, media, qq_bridge, qq_source, telegram_source,
-    telegram_stickers, wechat_source, xhs_device, xhs_import, xhs_profile,
+    telegram_stickers, updates, wechat_source, xhs_device, xhs_import, xhs_profile,
 )
 from .qq_bridge import QQBridge
 from .pipeline import Pipeline
@@ -276,6 +276,12 @@ class Desktop:
             return {"state": "error", "code": str(error)}
         except OSError:
             return {"state": "error", "code": "work_dir_error"}
+
+    def check_for_update(self):
+        return updates.check()
+
+    def open_release(self, tag):
+        return updates.open_release(tag)
 
     def _save_folders(self):
         """只持久化用户添加的本地目录。"""
