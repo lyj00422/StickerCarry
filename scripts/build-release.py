@@ -43,7 +43,7 @@ def main():
         verify_node_zip(node_zip)
     except ValueError as error:
         parser.error(str(error))
-    version = importlib.metadata.version("qq-wx-bridge")
+    version = importlib.metadata.version("stickercarry")
     dist = ROOT / "dist"
     work = ROOT / "build"
     work.mkdir(exist_ok=True)
@@ -97,7 +97,7 @@ def build_release(node_zip, installer, staging, version):
             "desktop.html", "desktop.css", "desktop.js", "platform-icons.svg",
             "app-icon.svg", "app-icon.ico", "telegram-stickers-guide.png",
         )
-        for arg in ("--add-data", f"{ROOT / 'qq_wx_bridge' / name};qq_wx_bridge")
+        for arg in ("--add-data", f"{ROOT / 'stickercarry' / name};stickercarry")
     ]
     android_assets = [
         arg
@@ -121,7 +121,7 @@ def build_release(node_zip, installer, staging, version):
             "--onefile",
             "--windowed",
             "--icon",
-            str(ROOT / "qq_wx_bridge" / "app-icon.ico"),
+            str(ROOT / "stickercarry" / "app-icon.ico"),
             "--name",
             APP_NAME,
             "--distpath",
@@ -152,7 +152,7 @@ def build_release(node_zip, installer, staging, version):
             "--hidden-import",
             "webview.platforms.edgechromium",
             *metadata_args,
-            str(ROOT / "qq_wx_bridge" / "__main__.py"),
+            str(ROOT / "stickercarry" / "__main__.py"),
         ],
         cwd=ROOT,
         check=True,

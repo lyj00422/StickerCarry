@@ -9,12 +9,12 @@ from zipfile import ZipFile
 
 from PIL import Image
 
-from qq_wx_bridge import douyin_source, external_source
-from qq_wx_bridge.cli import build_parser
-from qq_wx_bridge.desktop import Desktop
-from qq_wx_bridge.qq_bridge import QQBridge, import_images
-from qq_wx_bridge.sticker_api import StickerApiError, _StickerOperations
-from qq_wx_bridge.wechat_source import export_saved
+from stickercarry import douyin_source, external_source
+from stickercarry.cli import build_parser
+from stickercarry.desktop import Desktop
+from stickercarry.qq_bridge import QQBridge, import_images
+from stickercarry.sticker_api import StickerApiError, _StickerOperations
+from stickercarry.wechat_source import export_saved
 
 
 def sample(path):
@@ -397,7 +397,7 @@ class TransferTests(unittest.TestCase):
             bridge.request = Mock(side_effect=source.request)
 
             with desktop._export_session(), patch(
-                "qq_wx_bridge.qq_bridge.favorite_image", return_value=data
+                "stickercarry.qq_bridge.favorite_image", return_value=data
             ):
                 self.assertTrue(desktop.export_qq()["ok"])
                 desktop._worker.join(5)
@@ -451,7 +451,7 @@ class TransferTests(unittest.TestCase):
             source = FakeWechat({"original": data}, "wxid_source")
             target = FakeWechatRegistration("wxid_target")
             with desktop._export_session(), patch(
-                "qq_wx_bridge.desktop.make_client", side_effect=[source, target]
+                "stickercarry.desktop.make_client", side_effect=[source, target]
             ):
                 self.assertTrue(desktop.export_wechat()["ok"])
                 desktop._worker.join(5)

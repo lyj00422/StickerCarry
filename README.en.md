@@ -77,6 +77,10 @@ Sign-in runs on your device and connects directly to the relevant platform. Stic
 
 ## Run From Source
 
+- `stickercarry/` contains the desktop UI, CLI, and platform-specific sticker import and transfer modules.
+- `qq_worker/` contains the QQ runtime, and `native/` contains the native WeChat extension.
+- `scripts/` contains build and packaging scripts, and `tests/` contains the automated tests.
+
 <details>
 <summary>Development dependencies, tests, and Windows packaging</summary>
 
@@ -86,11 +90,11 @@ You need Windows x64, Python 3.11+, WebView2, Rust 1.93.1, Visual Studio C++ Bui
 python -m pip install .\native
 python -m pip install -e .
 powershell -ExecutionPolicy Bypass -File .\qq_worker\build-runtime.ps1
-python -m qq_wx_bridge
+python -m stickercarry
 python -m unittest discover -s tests -v
 ```
 
-Run `python -m qq_wx_bridge --help` for export and batch-processing commands.
+Run `python -m stickercarry --help` for export and batch-processing commands.
 
 To build the portable ZIP, install `pyinstaller==6.22.3`, get the Windows x64 ZIP from the [official Node.js 24.16.0 downloads](https://nodejs.org/dist/v24.16.0/), then run `python scripts/build-release.py <Node.js ZIP path>`. Output goes to `dist/`.
 

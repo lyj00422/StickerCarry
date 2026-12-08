@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from qq_wx_bridge import telegram_stickers
+from stickercarry import telegram_stickers
 
 
 TOKEN = '123456:TokenForLocalFixtureOnly'

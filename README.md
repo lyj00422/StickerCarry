@@ -75,6 +75,10 @@
 
 ## 从源码运行
 
+- `stickercarry/`：桌面界面、命令行和各平台的表情导入与传输。
+- `qq_worker/`：QQ 运行时，`native/`：微信原生扩展。
+- `scripts/`：构建与打包脚本，`tests/`：自动化测试。
+
 <details>
 <summary>开发依赖、运行测试与打包命令</summary>
 
@@ -84,11 +88,11 @@
 python -m pip install .\native
 python -m pip install -e .
 powershell -ExecutionPolicy Bypass -File .\qq_worker\build-runtime.ps1
-python -m qq_wx_bridge
+python -m stickercarry
 python -m unittest discover -s tests -v
 ```
 
-`python -m qq_wx_bridge --help` 可查看导出和批处理命令。
+`python -m stickercarry --help` 可查看导出和批处理命令。
 
 打包前安装 `pyinstaller==6.22.3`，从 [Node.js 官方下载目录](https://nodejs.org/dist/v24.16.0/) 获取 Windows x64 ZIP，然后运行 `python scripts/build-release.py <Node.js ZIP 路径>`。文件输出到 `dist/`。
 

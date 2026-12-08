@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from qq_wx_bridge import windows_setup
+from stickercarry import windows_setup
 
 
 class WindowsSetupTests(unittest.TestCase):

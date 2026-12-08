@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import URLError
 
-from qq_wx_bridge import updates
+from stickercarry import updates
 
 
 class UpdateTests(unittest.TestCase):

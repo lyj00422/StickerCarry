@@ -7,10 +7,10 @@ from unittest.mock import Mock
 
 from PIL import Image
 
-from qq_wx_bridge.cli import build_parser
-from qq_wx_bridge.desktop import Desktop
-from qq_wx_bridge.pipeline import Pipeline
-from qq_wx_bridge.sticker_api import EmbeddedStickerApi, StickerApiError
+from stickercarry.cli import build_parser
+from stickercarry.desktop import Desktop
+from stickercarry.pipeline import Pipeline
+from stickercarry.sticker_api import EmbeddedStickerApi, StickerApiError
 
 try:
     import _qqwx_native

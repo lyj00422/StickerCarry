@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from qq_wx_bridge.desktop import _desktop_html
+from stickercarry.desktop import _desktop_html
 
 try:
     from playwright.sync_api import Error, expect, sync_playwright

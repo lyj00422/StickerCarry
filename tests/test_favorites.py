@@ -8,10 +8,10 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from qq_wx_bridge import qq_bridge, wechat_source
-from qq_wx_bridge.cli import build_parser
-from qq_wx_bridge.desktop import Desktop
-from qq_wx_bridge.sticker_api import StickerApiError, _StickerOperations
+from stickercarry import qq_bridge, wechat_source
+from stickercarry.cli import build_parser
+from stickercarry.desktop import Desktop
+from stickercarry.sticker_api import StickerApiError, _StickerOperations
 
 
 class WeChat(_StickerOperations):
@@ -82,7 +82,7 @@ class FavoriteTests(unittest.TestCase):
             desktop._client = client
             for platform, downloader in (("qq", "qq_bridge"), ("wechat", "wechat_source")):
                 with self.subTest(platform=platform):
-                    with patch(f"qq_wx_bridge.desktop.{downloader}.favorite_image", return_value=b"image") as fetch, patch.object(
+                    with patch(f"stickercarry.desktop.{downloader}.favorite_image", return_value=b"image") as fetch, patch.object(
                         desktop, "_thumbnail", return_value="data:image/webp;base64,AA"
                     ):
                         desktop._remember_favorites(platform, {"revision": "one", "items": [{"id": "a"}]})
@@ -292,7 +292,7 @@ class FavoriteTests(unittest.TestCase):
             original = Mock(journal_namespace="original")
             next_client = Mock(journal_namespace="next")
             with patch(
-                "qq_wx_bridge.desktop.make_client", side_effect=[original, next_client]
+                "stickercarry.desktop.make_client", side_effect=[original, next_client]
             ) as make:
                 desktop = Desktop(args)
                 self.assertIs(desktop._get_client(), original)

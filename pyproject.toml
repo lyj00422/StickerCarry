@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "qq-wx-bridge"
+name = "stickercarry"
 version = "1.0.0"
 description = "StickerCarry: cross-platform sticker transfer and favorites management for Windows"
 requires-python = ">=3.11"
@@ -18,13 +18,13 @@ dependencies = [
 ]
 
 [project.scripts]
-qq-wx-bridge = "qq_wx_bridge.cli:main"
+stickercarry = "stickercarry.cli:main"
 
 [project.gui-scripts]
-qq-wx-bridge-desktop = "qq_wx_bridge.cli:main"
+stickercarry-desktop = "stickercarry.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["qq_wx_bridge*"]
+include = ["stickercarry*"]
 
 [tool.setuptools.package-data]
-qq_wx_bridge = ["desktop.html", "desktop.css", "desktop.js", "platform-icons.svg", "app-icon.svg", "app-icon.ico", "telegram-stickers-guide.png"]
+stickercarry = ["desktop.html", "desktop.css", "desktop.js", "platform-icons.svg", "app-icon.svg", "app-icon.ico", "telegram-stickers-guide.png"]

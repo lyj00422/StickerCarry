@@ -17,8 +17,8 @@ from zipfile import ZipFile
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from PIL import Image
 
-from qq_wx_bridge import telegram_index as index, telegram_source as source
-from qq_wx_bridge.sticker_api import StickerApiError
+from stickercarry import telegram_index as index, telegram_source as source
+from stickercarry.sticker_api import StickerApiError
 
 
 def u32(value):
@@ -337,7 +337,7 @@ class ExportTests(unittest.TestCase):
 
     def test_desktop_library_and_zip_preserve_order(self):
         try:
-            from qq_wx_bridge.desktop import Desktop
+            from stickercarry.desktop import Desktop
         except ModuleNotFoundError as exc:
             self.skipTest(f"Desktop dependency missing: {exc.name}")
         root = self.tdata.parent / "exports"

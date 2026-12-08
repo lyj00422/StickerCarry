@@ -8,10 +8,10 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 
-from qq_wx_bridge import xhs_device, xhs_import, xhs_profile
-from qq_wx_bridge.cli import build_parser
-from qq_wx_bridge.desktop import Desktop
-from qq_wx_bridge.sticker_api import StickerApiError
+from stickercarry import xhs_device, xhs_import, xhs_profile
+from stickercarry.cli import build_parser
+from stickercarry.desktop import Desktop
+from stickercarry.sticker_api import StickerApiError
 
 
 def sample(path, *, animated=False):
