@@ -285,21 +285,20 @@ class EmbeddedStickerApi(_StickerOperations):
             )
         except RuntimeError as exc:
             raise StickerApiError(str(exc)) from None
-        if status == 503:
-            # Keep stable server codes while leaving request IDs and raw bodies out of the UI.
+        if not 200 <= status < 300:
+            # Never include account IDs, resource IDs, query strings or response bodies.
             stage = route.lstrip("/").split("/", 1)[0].partition("?")[0] or "account"
             try:
                 reason = json.loads(data)["error"]["code"]
             except (ValueError, KeyError, TypeError):
                 reason = None
+            if status == 409 and method == "POST" and route == "/login-attempts":
+                if reason == "operation_in_progress":
+                    raise StickerApiError("operation_in_progress")
+            code = f"http_{status}:{stage}"
             if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,100}", reason):
-                raise StickerApiError(f"http_503:{stage}:{reason}")
-            raise StickerApiError(f"http_503:{stage}")
-        if status == 409 and method == "POST" and route == "/login-attempts":
-            if json.loads(data).get("error", {}).get("code") == "operation_in_progress":
-                raise StickerApiError("operation_in_progress")
-        if not 200 <= status < 300:
-            raise StickerApiError(f"http_{status}")
+                code += f":{reason}"
+            raise StickerApiError(code)
         if max_bytes is not None:
             return data
         try:

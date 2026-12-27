@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from stickercarry import __version__
 from stickercarry.desktop import _desktop_html
 
 try:
@@ -134,6 +135,28 @@ class DesktopUiTests(unittest.TestCase):
         update.get_by_role('button', name='查看发布页').click()
         expect(update).to_be_hidden()
         self.assertEqual(page.evaluate('mock.calls'), [['open_release', 'v1.1.0']])
+        self.assertEqual(self.errors, [])
+
+    def test_login_diagnostic_shows_step_version_and_rejection(self):
+        self.enter("#to-qq")
+        page = self.page
+        page.evaluate("""mock.sessions.wechat = {
+            state: 'failed', code: 'login_failed', service: 'account_authentication',
+            serviceCode: -1, privateData: 'DO_NOT_DISPLAY'
+        }""")
+        page.locator("#export").click()
+        status = page.locator("#login-status")
+        expect(status).to_contain_text("账号认证")
+        expect(status).to_contain_text("WX-AUTH")
+        expect(status).to_contain_text("-1")
+        expect(status).to_contain_text(f"v{__version__}")
+        expect(status).not_to_contain_text("DO_NOT_DISPLAY")
+        expect(page.locator("#qr")).to_be_hidden()
+        page.evaluate("mock.sessions.wechat = {state:'error', code:'native_store_busy', step:'store'}")
+        page.locator("#retry").click()
+        expect(status).to_contain_text("占用")
+        expect(status).to_contain_text("native_store_busy")
+        expect(status).not_to_contain_text("WX-AUTH")
         self.assertEqual(self.errors, [])
 
     def test_qq_refresh_hides_old_code_until_new_code_arrives(self):

@@ -1,0 +1,3 @@
+# Copy this file to local.properties and adjust the SDK path for your machine.
+# Android Studio creates local.properties automatically when the project opens.
+sdk.dir=D:/Android/Sdk

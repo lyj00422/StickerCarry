@@ -132,13 +132,14 @@ class TransferTests(unittest.TestCase):
     def test_pending_adapters_do_not_start_tasks_or_expose_legacy_sources(self):
         desktop = Desktop(build_parser().parse_args(["desktop"]))
         unavailable = {"ok": False, "error": "route_unavailable"}
-        self.assertEqual(desktop.import_douyin([]), unavailable)
+        # 抖音目标适配器已接上：空选择在启动任务前就被拒绝。
+        self.assertEqual(desktop.import_douyin([]),
+                         {"ok": False, "error": "请重新选择表情"})
         self.assertEqual(desktop.export_xhs_collection(), unavailable)
         self.assertEqual(desktop.import_external("xiaohongshu", "files"),
                          {"ok": False, "error": "source_invalid"})
         self.assertFalse(desktop.task()["running"])
-        with self.assertRaisesRegex(ValueError, "invalid_target"):
-            desktop.library("douyin")
+        self.assertEqual(desktop.library("douyin")["items"], [])
 
     def test_external_zip_stickers_are_selectable_for_both_destination_accounts(self):
         with tempfile.TemporaryDirectory() as name:

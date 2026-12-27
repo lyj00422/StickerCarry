@@ -18,9 +18,11 @@ from zipfile import ZipFile
 
 from PIL import Image, ImageOps
 
+from . import __version__
 from . import (
-    douyin_source, external_source, media, qq_bridge, qq_source, telegram_source,
-    telegram_stickers, updates, wechat_source, xhs_device, xhs_import, xhs_profile,
+    douyin_source, douyin_target, external_source, media, qq_bridge, qq_source,
+    telegram_source, telegram_stickers, updates, wechat_source, xhs_device,
+    xhs_import, xhs_profile,
 )
 from .qq_bridge import QQBridge
 from .pipeline import Pipeline
@@ -105,7 +107,7 @@ class Desktop:
         self._qq_bridge = QQBridge(runtime, state)
         self._files = {
             "wechat": {}, "qq": {}, "telegram": {},
-            "xiaohongshu": {},
+            "xiaohongshu": {}, "douyin": {},
         }
         self._favorites = {}
         self._favorite_previews = {}
@@ -154,7 +156,10 @@ class Desktop:
             if self._client is None:
                 args = self._args
                 if self._wechat_slot.is_file():
-                    account = json.loads(self._wechat_slot.read_text(encoding="utf-8"))
+                    try:
+                        account = json.loads(self._wechat_slot.read_text(encoding="utf-8"))
+                    except (UnicodeError, json.JSONDecodeError):
+                        raise StickerApiError("login_state_invalid") from None
                     args = type(args)(**{**vars(args), "account": account})
                 client = make_client(args)
                 namespace = sha256(client.journal_namespace.encode()).hexdigest()
@@ -205,12 +210,24 @@ class Desktop:
         try:
             operation = client._request("GET", f"/login-attempts/{attempt}")
         except StickerApiError as error:
-            if str(error) == "http_404":
+            if str(error).split(":", 1)[0] == "http_404":
                 return {"state": "expired"}
             raise
         result = operation.get("result") or {}
         generation = result.get("qrGeneration")
         state = {"state": operation.get("state"), "code": result.get("code")}
+        # Pass only the public step and numeric rejection, never the login payload.
+        if state["state"] in {"failed", "error"}:
+            service = result.get("service")
+            if service in (
+                "heartbeat", "automatic_authentication", "saved_device_login",
+                "qr_login", "login_poll", "account_authentication", "native_envelope", "other",
+            ):
+                state["service"] = service
+            if not service and state["code"] == "login_poll_failed":
+                state["service"] = "login_poll"
+            if type(result.get("serviceCode")) is int:
+                state["serviceCode"] = result["serviceCode"]
         if state["state"] == "succeeded":
             session = self._wechat_connection(client)
             if session["state"] == "idle":
@@ -227,14 +244,18 @@ class Desktop:
 
     def _poll_login(self, start, known_qr, refresh):
         """开始新登录操作，或轮询已有登录。"""
+        step = "store"
         try:
             client = self._get_client()
+            step = "session"
             key, attempt = self._load_login(client)
             state = self._login_state(client, attempt)
             if refresh and state["state"] == "awaiting_scan":
+                step = "refresh"
                 cancelled = client._request("DELETE", f"/login-attempts/{attempt}")
                 state = {"state": cancelled["state"]}
             if start and state["state"] not in _ACTIVE_LOGIN | {"succeeded"}:
+                step = "start"
                 if attempt or not key:
                     key = f"qqwx-desktop-{uuid.uuid4()}"
                     self._save_login(key)
@@ -255,13 +276,14 @@ class Desktop:
                 state["qr"] = version
                 if version != known_qr:
                     try:
+                        step = "qr"
                         png = client._request(
                             "GET",
                             f"/login-attempts/{attempt}/qr?generation={generation}",
                             max_bytes=1024 * 1024,
                         )
                     except StickerApiError as error:
-                        if str(error) == "http_409":
+                        if str(error).split(":", 1)[0] == "http_409":
                             return {"state": "starting"}
                         raise
                     if not png.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -273,9 +295,9 @@ class Desktop:
         except StickerApiError as error:
             if str(error) == "operation_in_progress":
                 return {"state": "retrying_start"}
-            return {"state": "error", "code": str(error)}
-        except OSError:
-            return {"state": "error", "code": "work_dir_error"}
+            return {"state": "error", "code": str(error), "step": step}
+        except OSError as error:
+            return {"state": "error", "code": _io_code(error), "step": step}
 
     def check_for_update(self):
         return updates.check()
@@ -445,8 +467,42 @@ class Desktop:
         return self._import_external("douyin", "collection", cookie, account=account)
 
     def import_douyin(self, ids):
-        """Reserved target adapter: add selected library items to Douyin favorites."""
-        return {"ok": False, "error": "route_unavailable"}
+        """把选中的表情写入已登录抖音账号的自定义表情收藏。"""
+        with self._lock:
+            files = self._files["douyin"]
+            if not isinstance(ids, list) or not ids or any(
+                not isinstance(key, str) for key in ids
+            ):
+                return {"ok": False, "error": "请重新选择表情"}
+            keys = list(dict.fromkeys(ids))
+            if any(key not in files for key in keys):
+                return {"ok": False, "error": "请重新选择表情"}
+            if any(files[key].get("archive_only") for key in keys):
+                return {"ok": False, "error": "telegram_sticker_unsupported"}
+            paths = [files[key]["path"] for key in keys]
+            cookie = self._douyin_cookie
+            account = self._douyin_account
+        if not cookie:
+            return {"ok": False, "error": "douyin_login_required"}
+
+        def progress(index, done, item):
+            if item.get("confirmed_id"):
+                item = {**item, "confirmed_id": keys[index - 1]}
+            self._progress(index, done, item)
+
+        def run():
+            if account != self._douyin_account:
+                raise StickerApiError("target_account_changed")
+            if not cookie:
+                raise StickerApiError("douyin_login_required")
+            return douyin_target.import_files(
+                paths,
+                cookie=cookie,
+                should_stop=self._stop.is_set,
+                on_progress=progress,
+            )
+
+        return self._start("douyin_import", len(paths), run)
 
     def xhs_device_status(self):
         """Detect MuMu, restoring a saved choice or binding the sole online device."""
@@ -1183,10 +1239,12 @@ class Desktop:
             result = {"ok": False, "status": "error"}
             try:
                 result = action()
-            except (OSError, StickerApiError, ValueError) as error:
+            except StickerApiError as error:
                 result["error"] = str(error)
-            except Exception:
-                result["error"] = "task_failed"
+            except OSError as error:
+                result["error"] = _io_code(error)
+            except Exception as error:
+                result["error"] = "task_failed:" + type(error).__name__
             finally:
                 with self._lock:
                     self._status.update(running=False, result=result)
@@ -1364,8 +1422,16 @@ class Desktop:
         self.cancel_douyin_login()
 
 
+def _io_code(error):
+    # Windows error numbers are safe to share. File names can contain account IDs.
+    if getattr(error, "winerror", None) is not None:
+        return f"file_error:os_{error.winerror}"
+    return f"file_error:errno_{error.errno}" if error.errno else "file_error"
+
+
 def _desktop_html():
     template = Path(__file__).with_name("desktop.html").read_text(encoding="utf-8")
+    template = template.replace("{{version}}", __version__)
     # Inline the bundled assets so the WebView can use the same CSP and HTML entry point.
     for name in ("desktop.css", "desktop.js"):
         asset = Path(__file__).with_name(name).read_text(encoding="utf-8")
@@ -1376,14 +1442,23 @@ def _desktop_html():
     return template.replace("<!-- telegram-stickers-guide.png -->", base64.b64encode(guide).decode("ascii"), 1)
 
 
+def _startup_error(message, code):
+    import ctypes
+
+    ctypes.windll.user32.MessageBoxW(
+        None, f"{message}\n\nv{__version__} · START · {code}", "StickerCarry", 0x10
+    )
+    return 1
+
+
 def launch(args):
     """使用 WebView2 打开应用，不监听额外 HTTP 端口。"""
     if os.name != "nt":
         print("桌面版需要 Windows 与 Microsoft Edge WebView2 Runtime")
         return 1
     api = Desktop(args)
-    api._pipeline.work_dir.mkdir(parents=True, exist_ok=True)
     try:
+        api._pipeline.work_dir.mkdir(parents=True, exist_ok=True)
         with registration_lock(api._pipeline.work_dir / "desktop.lock"):
             if not ensure_webview2():
                 return 1
@@ -1404,9 +1479,12 @@ def launch(args):
                     gui="edgechromium", private_mode=True,
                     icon=str(Path(__file__).with_name("app-icon.ico")),
                 )
-    except StickerApiError:
-        print("桌面应用已运行")
-        return 1
+    except StickerApiError as error:
+        if str(error) != "registration_busy":
+            raise
+        return _startup_error("程序已在运行，请切换到已打开的窗口。", "desktop_busy")
+    except OSError as error:
+        return _startup_error("无法读写工作目录，请检查权限和剩余空间。", _io_code(error))
     finally:
         api._qq_bridge.close()
     return 0

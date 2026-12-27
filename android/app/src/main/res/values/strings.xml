@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">表情随行</string>
+    <string name="file_provider_authority">com.lyj00422.stickercarry.files</string>
+</resources>

@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.StickerCarry" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/sc_primary</item>
+        <item name="android:navigationBarColor">@color/sc_surface</item>
+        <item name="android:statusBarColor">@color/sc_surface</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

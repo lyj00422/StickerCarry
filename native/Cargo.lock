@@ -1636,12 +1636,15 @@ dependencies = [
 name = "qqwx-native"
 version = "0.2.1"
 dependencies = [
+ "anyhow",
  "axum",
  "pyo3",
+ "rusqlite",
  "tokio",
  "tower",
  "wechat-api",
  "wechat-core",
+ "wechat-platform",
 ]
 
 [[package]]

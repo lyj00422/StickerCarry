@@ -130,6 +130,9 @@ button:active:not(:disabled) { filter: brightness(.94); }
 }
 #qr { display: block; width: 100%; height: auto; }
 #login-status { overflow-wrap: anywhere; }
+#login-status.error, #message.error, #account-dialog-status { white-space: pre-line; }
+#login-status.error { font-size: .9rem; line-height: 1.65; user-select: text; }
+#message.error, #error-list { user-select: text; }
 #retry { margin-top: .75rem; }
 
 

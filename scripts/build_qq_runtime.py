@@ -94,13 +94,21 @@ def prune_dev_files(runtime):
         if not name.startswith("node_modules/"):
             continue
         package = runtime / name
-        extras = (".github", ".husky", "test", "tests", "types/tests", "benchmarks", "examples", "docs")
+        extras = (
+            ".github", ".husky", "test", "tests", "types/tests", "benchmarks",
+            "examples", "docs", "fixtures", "test.js", "bench.js", "benchmark.js",
+            "index.test-d.ts", "types/index.tst.ts", ".travis.yml", ".taprc",
+            ".gitattributes", ".eslintignore", ".prettierignore", ".nojekyll",
+            ".editorconfig", "inc-version.sh",
+        )
         if name == "node_modules/zod":
             extras += ("src",)
         for extra in extras:
             path = package / extra
             if path.is_dir():
                 shutil.rmtree(path)
+            elif path.is_file():
+                path.unlink()
 
 
 def stage_windows_assets(loader):

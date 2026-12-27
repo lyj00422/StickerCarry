@@ -10,12 +10,15 @@ name = "_qqwx_native"
 crate-type = ["cdylib"]
 
 [dependencies]
+anyhow = "1"
+rusqlite = "0.32"
 axum = "0.8"
 pyo3 = { version = "0.27", features = ["extension-module", "abi3-py311"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 tower = { version = "0.5", features = ["util"] }
 wechat-api = { path = "wechat/crates/wechat-api" }
 wechat-core = { path = "wechat/crates/wechat-core" }
+wechat-platform = { path = "wechat/crates/wechat-platform" }
 
 [profile.release]
 strip = "symbols"

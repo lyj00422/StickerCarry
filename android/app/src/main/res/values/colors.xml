@@ -1,0 +1,17 @@
+<resources>
+    <color name="sc_primary">#6C4CF1</color>
+    <color name="sc_primary_soft">#EEE9FF</color>
+    <color name="sc_background">#F7F7FB</color>
+    <color name="sc_surface">#F7F7FB</color>
+    <color name="sc_card">#FFFFFF</color>
+    <color name="sc_field">#FBFAFF</color>
+    <color name="sc_border">#E8E5F0</color>
+    <color name="sc_image_background">#F4F1FA</color>
+    <color name="sc_text">#211D2B</color>
+    <color name="sc_muted">#7D788B</color>
+    <color name="sc_selected">#F0ECFF</color>
+    <color name="sc_hero">#37236E</color>
+    <color name="sc_hero_text">#DDD4FF</color>
+    <color name="sc_hero_badge">#5A3FA0</color>
+    <color name="sc_white">#FFFFFF</color>
+</resources>

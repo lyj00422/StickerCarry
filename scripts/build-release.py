@@ -86,10 +86,28 @@ def build_release(node_zip, installer, staging, version):
     app = staging / APP_NAME
     # .NET Framework may reject loose managed DLLs marked as Internet downloads.
     # Onefile extracts these dependencies locally at startup without that mark.
-    metadata_args = [
+    # Use the same metadata for the EXE and notices. Installation records can
+    # contain local build paths and refer to files outside the portable app.
+    metadata_args = []
+    for name, recursive in PYTHON_METADATA.items():
+        for source, destination in copy_metadata(name, recursive=recursive):
+            target = app / "licenses" / "python" / destination
+            if target.exists():
+                continue
+            shutil.copytree(
+                source, target,
+                ignore=shutil.ignore_patterns(
+                    "direct_url.json", "DELVEWHEEL", "RECORD", "INSTALLER",
+                    "REQUESTED", "qqwx-native.cyclonedx.json",
+                ),
+            )
+            metadata_args.extend(["--add-data", f"{target};{destination}"])
+    # --collect-all also copies unfiltered installation metadata.
+    component_args = [
         arg
-        for name, recursive in PYTHON_METADATA.items()
-        for arg in ("--recursive-copy-metadata" if recursive else "--copy-metadata", name)
+        for package in ("webview", "_qqwx_native", "curl_cffi", "adbutils")
+        for option in ("--collect-data", "--collect-binaries", "--collect-submodules")
+        for arg in (option, package)
     ]
     desktop_assets = [
         arg
@@ -137,16 +155,9 @@ def build_release(node_zip, installer, staging, version):
             f"{installer};.",
             "--add-binary",
             f"{Path(sys.base_prefix) / 'python3.dll'};.",
-            "--collect-all",
-            "webview",
-            "--collect-all",
-            "_qqwx_native",
-            "--collect-all",
-            "curl_cffi",
+            *component_args,
             *android_assets,
             *excluded_modules,
-            "--collect-all",
-            "adbutils",
             "--hidden-import",
             "webview.platforms.winforms",
             "--hidden-import",
@@ -169,11 +180,6 @@ def build_release(node_zip, installer, staging, version):
         if source.is_file():
             shutil.copy2(source, app / "LICENSE.Python.txt")
             break
-    for name, recursive in PYTHON_METADATA.items():
-        for source, destination in copy_metadata(name, recursive=recursive):
-            shutil.copytree(
-                source, app / "licenses" / "python" / destination, dirs_exist_ok=True
-            )
     zip_name = f"{APP_NAME}-v{version}-win-x64"
     return Path(shutil.make_archive(str(staging / zip_name), "zip", staging, APP_NAME))
 

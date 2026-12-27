@@ -10,6 +10,8 @@ use std::{
 mod network;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::protect_inherited_directory;
 pub use network::local_ipv4_addresses;
 
 #[cfg(unix)]

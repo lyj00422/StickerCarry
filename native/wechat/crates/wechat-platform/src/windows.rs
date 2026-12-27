@@ -195,7 +195,14 @@ fn path_handle(path: &Path, write_acl: bool) -> io::Result<File> {
     no_reparse(&file)?;
     Ok(file)
 }
-fn security(file: &File, check_acl: bool) -> io::Result<bool> {
+#[derive(Clone, Copy, PartialEq)]
+enum AccessCheck {
+    Owner,
+    Private,
+    Inherited,
+}
+
+fn security(file: &File, check: AccessCheck) -> io::Result<bool> {
     no_reparse(file)?;
     let mut owner = std::ptr::null_mut();
     let mut acl = std::ptr::null_mut();
@@ -220,7 +227,7 @@ fn security(file: &File, check_acl: bool) -> io::Result<bool> {
     if owner.is_null() || sid_string(owner)? != current {
         return Ok(false);
     }
-    if !check_acl {
+    if check == AccessCheck::Owner {
         return Ok(true);
     }
     if acl.is_null() {
@@ -232,6 +239,12 @@ fn security(file: &File, check_acl: bool) -> io::Result<bool> {
             return Err(error());
         }
         let header = unsafe { &*(ace as *const ACE_HEADER) };
+        if check == AccessCheck::Inherited {
+            if header.AceFlags & INHERITED_ACE as u8 == 0 || header.AceType != 0 {
+                return Ok(false);
+            }
+            continue;
+        }
         if header.AceType == 1 {
             continue;
         }
@@ -247,16 +260,26 @@ fn security(file: &File, check_acl: bool) -> io::Result<bool> {
     Ok(true)
 }
 pub fn private_file(file: &File, _metadata: &Metadata) -> io::Result<bool> {
-    security(file, true)
+    security(file, AccessCheck::Private)
 }
 pub fn private_path(path: &Path) -> io::Result<bool> {
-    security(&path_handle(path, false)?, true)
+    security(&path_handle(path, false)?, AccessCheck::Private)
 }
 pub fn owned_path(path: &Path) -> io::Result<bool> {
-    security(&path_handle(path, false)?, false)
+    security(&path_handle(path, false)?, AccessCheck::Owner)
+}
+
+/// Restrict a user-owned directory only when all its grants came from the parent.
+pub fn protect_inherited_directory(path: &Path) -> io::Result<bool> {
+    let file = path_handle(path, true)?;
+    if !file.metadata()?.is_dir() || !security(&file, AccessCheck::Inherited)? {
+        return Ok(false);
+    }
+    protect_with_handle(&file, file.as_raw_handle())?;
+    security(&file, AccessCheck::Private)
 }
 fn protect_with_handle(file: &File, writable: HANDLE) -> io::Result<()> {
-    if !security(file, false)? {
+    if !security(file, AccessCheck::Owner)? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "file is not owned by this user",

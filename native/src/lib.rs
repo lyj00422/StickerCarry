@@ -22,6 +22,74 @@ fn error(code: &'static str) -> PyErr {
     PyRuntimeError::new_err(code)
 }
 
+// Only stable stages and numeric codes may cross the desktop boundary.
+fn store_error(stage: &'static str, cause: anyhow::Error) -> PyErr {
+    let message = cause.to_string();
+    match message.as_str() {
+        text if text.starts_with("cannot validate ") => return error("native_store_validation"),
+        text if text.starts_with("cannot open ") && text.contains("back up this file") => {
+            return error("native_store_recovery")
+        }
+        "storage is already owned by another operation" => return error("native_store_busy"),
+        "registry must be an owner-only regular file" => {
+            return error("native_registry_permissions")
+        }
+        "unsupported registry schema version" => return error("native_registry_version"),
+        "storage key must be an owner-only 32-byte file" => return error("native_key_invalid"),
+        _ => {}
+    }
+    if let Some(sql) = cause
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(|e| e.sqlite_error())
+    {
+        return PyRuntimeError::new_err(format!("{stage}:sqlite_{}", sql.extended_code));
+    }
+    if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+        if let Some(code) = io.raw_os_error() {
+            return PyRuntimeError::new_err(format!("{stage}:os_{code}"));
+        }
+        if io.kind() == std::io::ErrorKind::PermissionDenied {
+            return error("native_store_permissions");
+        }
+    }
+    error(stage)
+}
+
+#[cfg(windows)]
+fn prepare_default_store(root: &Path) -> anyhow::Result<()> {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return Ok(());
+    };
+    let parent = Path::new(&local).join("QQ-WX-Bridge");
+    if root != parent.join("wechat-embedded") || !root.try_exists()? {
+        return Ok(());
+    }
+    for directory in [&parent as &Path, root] {
+        let meta = std::fs::symlink_metadata(directory)?;
+        anyhow::ensure!(
+            meta.is_dir() && !wechat_platform::is_link(&meta),
+            "unsafe store path"
+        );
+    }
+    if wechat_platform::private_path(root)? {
+        return Ok(());
+    }
+    // SetSecurityInfo can propagate inherited permissions. Only repair an empty
+    // directory or a recognized app store, never an arbitrary data directory.
+    let registry = root.join("registry.sqlite");
+    if std::fs::read_dir(root)?.next().transpose()?.is_some() {
+        anyhow::ensure!(
+            registry.is_file() && wechat_platform::owned_path(&registry)?,
+            "unrecognized store"
+        );
+    }
+    anyhow::ensure!(
+        wechat_platform::protect_inherited_directory(root)?,
+        "explicit store permissions"
+    );
+    Ok(())
+}
+
 #[pymethods]
 impl Backend {
     #[new]
@@ -33,19 +101,23 @@ impl Backend {
                 .build()
                 .map_err(|_| error("native_runtime_error"))?;
             let (core, router) = runtime.block_on(async {
+                #[cfg(windows)]
+                prepare_default_store(Path::new(&data_dir))
+                    .map_err(|e| store_error("native_store_repair", e))?;
                 let store = Arc::new(
-                    Store::open(Path::new(&data_dir)).map_err(|_| error("native_store_error"))?,
+                    Store::open(Path::new(&data_dir))
+                        .map_err(|e| store_error("native_store_error", e))?,
                 );
-                let core =
-                    Core::new(store.clone(), None).map_err(|_| error("native_store_error"))?;
+                let core = Core::new(store.clone(), None)
+                    .map_err(|e| store_error("native_core_error", e))?;
                 if !store
                     .accounts()
-                    .map_err(|_| error("native_store_error"))?
+                    .map_err(|e| store_error("native_accounts_error", e))?
                     .iter()
                     .any(|existing| existing.id == account)
                 {
                     core.create_account(&account)
-                        .map_err(|_| error("native_account_error"))?;
+                        .map_err(|e| store_error("native_account_error", e))?;
                 }
                 core.start_workers()
                     .map_err(|_| error("native_runtime_error"))?;

@@ -1,9 +1,11 @@
 import hashlib
 import json
+import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -25,6 +27,21 @@ class ClientSelectionTests(unittest.TestCase):
         self.assertNotIn("token_file", vars(args))
         self.assertEqual(args.account, "qq-wx-test")
 
+    def test_login_failure_reports_only_step_and_numeric_service_code(self):
+        client = Mock()
+        client._request.side_effect = [
+            {"authenticated": False},
+            {"state": "failed", "result": {
+                "code": "login_failed", "service": "account_authentication",
+                "serviceCode": -1, "session": "sensitive", "database": "local-path",
+            }},
+        ]
+        args = build_parser().parse_args(["desktop"])
+        self.assertEqual(Desktop(args)._login_state(client, "attempt"), {
+            "state": "failed", "code": "login_failed",
+            "service": "account_authentication", "serviceCode": -1,
+        })
+
     def test_503_keeps_stage_and_public_error_code(self):
         client = EmbeddedStickerApi.__new__(EmbeddedStickerApi)
         client._prefix = "/v1/accounts/test"
@@ -39,6 +56,16 @@ class ClientSelectionTests(unittest.TestCase):
                 with self.assertRaises(StickerApiError) as error:
                     client._request("GET", "/jobs/private_job_id")
                 self.assertEqual(str(error.exception), expected)
+
+    def test_failed_request_keeps_operation_but_omits_private_data(self):
+        client = EmbeddedStickerApi.__new__(EmbeddedStickerApi)
+        client._prefix = "/v1/accounts/private_account"
+        client._backend = Mock()
+        data = {"error": {"code": "invalid_request", "message": "sensitive"}}
+        client._backend.request.return_value = 400, json.dumps(data).encode()
+        with self.assertRaises(StickerApiError) as error:
+            client._request("GET", "/jobs/private_id?token=secret")
+        self.assertEqual(str(error.exception), "http_400:jobs:invalid_request")
 
     def test_saved_wechat_session_restores_without_starting_qr(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -80,6 +107,66 @@ class ClientSelectionTests(unittest.TestCase):
 
 @unittest.skipIf(_qqwx_native is None, "install the native wheel first")
 class NativeStickerTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows inherited permissions")
+    def test_default_store_refuses_unrecognized_existing_directory(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+            os.environ, LOCALAPPDATA=temporary
+        ):
+            root = Path(temporary) / "QQ-WX-Bridge" / "wechat-embedded"
+            root.mkdir(parents=True)
+            unrelated = root / "notes.txt"
+            unrelated.write_text("preserve")
+            args = build_parser().parse_args(["desktop", "--work-dir", temporary])
+            app = Desktop(args)
+            self.assertEqual(app.connection("wechat")["code"], "native_store_repair")
+            self.assertEqual(unrelated.read_text(), "preserve")
+            self.assertEqual(list(root.iterdir()), [unrelated])
+
+    @unittest.skipUnless(os.name == "nt", "Windows inherited permissions")
+    def test_default_store_repairs_inherited_permissions_and_preserves_data(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+            os.environ, LOCALAPPDATA=temporary
+        ):
+            root = Path(temporary) / "QQ-WX-Bridge" / "wechat-embedded"
+            root.mkdir(parents=True)
+            args = build_parser().parse_args(["desktop", "--work-dir", temporary])
+            app = Desktop(args)
+            self.assertEqual(app.connection("wechat"), {"state": "idle"})
+            del app
+            original = root.with_name("original")
+            root.rename(original)
+            shutil.copytree(original, root)
+            app = Desktop(args)
+            self.assertEqual(app.connection("wechat"), {"state": "idle"})
+            del app
+            for name in ("storage-key", "cursor-key"):
+                self.assertEqual((original / name).read_bytes(), (root / name).read_bytes())
+
+    def test_invalid_database_is_distinct_from_busy_storage(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            profile = Path(temporary) / "private"
+            owner = EmbeddedStickerApi("holder", profile)
+            del owner
+            database = profile / "registry.sqlite"
+            self.assertTrue(database.is_file())
+            database.write_bytes(b"not a database" * 100)
+            with self.assertRaises(StickerApiError) as error:
+                EmbeddedStickerApi("holder", profile)
+            self.assertIn(str(error.exception), (
+                "native_store_validation", "native_store_error:sqlite_26",
+            ))
+
+    def test_storage_lock_has_its_own_code(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            profile = Path(temporary) / "private"
+            owner = EmbeddedStickerApi("holder", profile)
+            try:
+                with self.assertRaises(StickerApiError) as error:
+                    EmbeddedStickerApi("second", profile)
+                self.assertEqual(str(error.exception), "native_store_busy")
+            finally:
+                del owner
+
     def test_prepare_offline_and_reopen_with_same_operation(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

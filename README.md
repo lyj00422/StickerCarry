@@ -79,6 +79,12 @@
 - `qq_worker/`：QQ 运行时，`native/`：微信原生扩展。
 - `scripts/`：构建与打包脚本，`tests/`：自动化测试。
 
+### Android 移动端
+
+`android/` 目录包含 Kotlin Android 0.2。它实现了本地图片导入、素材库持久化、多选、长按删除、系统分享和外部分享接收，并提供更完整的移动端素材库界面。Windows 版的 QQNT 注入、Telegram Desktop 本地缓存读取和 MuMu 自动化没有直接迁移到 Android，详见 `android/README.md` 的迁移边界说明。
+
+新版 Debug APK 位于 `android/apk/StickerCarry-0.2.0-debug.apk`。命令行构建使用 `android/gradlew.bat :app:assembleDebug`。
+
 <details>
 <summary>开发依赖、运行测试与打包命令</summary>
 

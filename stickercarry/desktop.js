@@ -61,6 +61,7 @@ let favoritesRequest = 0;
 let favoritesLoading = false;
 const favoritePreviews = new Map();
 let busy = false;
+let activeOperation = '';
 let loading = false;
 let loadFailed = false;
 let navigation = 0;
@@ -89,7 +90,36 @@ const errorMessages = {
   telegram_installed_packs_empty: '默认 Telegram 账户没有已添加的贴纸包，请先在客户端打开并加载贴纸。',
   telegram_cache_file_invalid: '缓存原图缺失以外的校验失败。',
   telegram_source_write_failed: '无法保存 Telegram 贴纸文件。',
-  task_failed: '任务意外中断，请重试；若再次发生，请把此提示发给我。',
+  task_failed: '任务意外中断，请把此提示截图反馈。',
+  file_error: '文件读写失败，请检查权限和可用空间',
+  source_account_unknown: '暂时无法识别来源账号，请重新登录后导出。',
+  login_failed: '微信登录未完成，请重新扫码',
+  login_state_invalid: '本机登录记录无法读取，请重启后再试',
+  invalid_daemon_response: '微信组件返回的数据不完整，请重试',
+  http_400: '请求格式有误，请更新后重试',
+  http_401: '微信授权已失效，请重新登录',
+  http_403: '请求被拒绝，请检查账号权限',
+  http_404: '找不到这条记录，请刷新后重试',
+  http_408: '请求超时，请检查网络',
+  http_413: '图片太大，请缩小后再试',
+  http_429: '操作过于频繁，请稍后重试',
+  http_500: '微信组件处理出错，请重试',
+  http_502: '微信服务暂时无法连接，请稍后重试',
+  http_504: '等待微信响应超时，请稍后重试',
+  job_failed: '微信任务执行失败，请重试',
+  job_unavailable: '微信任务暂不可用，请稍后重试',
+  job_unsupported: '微信不支持这项操作',
+  login_poll_failed: '查询扫码结果失败，请刷新二维码',
+  invalid_login_qr: '微信二维码加载失败，请刷新',
+  auth_required: '微信授权已失效，请重新扫码',
+  account_identity_mismatch: '微信账号与本地记录不一致，请切换账号后重试',
+  account_database_password_mismatch: '微信资料无法解锁，请重新登录',
+  account_device_mismatch: '登录设备与本地记录不符，请重新扫码',
+  profile_keys_unavailable: '微信资料暂时无法解锁，请重新登录',
+  profile_database_unavailable: '微信资料库打不开，请重启表情随行',
+  profile_changed_during_login: '扫码时微信资料发生了变化，请重新扫码',
+  profile_network_routing_unavailable: '无法读取微信连接信息，请重试',
+  profile_resource_limit: '微信资料过大，无法载入',
   telegram_network_error: '连接 Telegram 失败，请检查网络。',
   telegram_rate_limited: 'Telegram 请求过于频繁，请稍后重试。',
   telegram_token_invalid: 'Telegram Bot Token 无效。',
@@ -108,7 +138,17 @@ const errorMessages = {
   telegram_request_failed: 'Telegram 拒绝了请求，请检查表情包信息。',
   telegram_pack_mismatch: 'Telegram 返回的表情包与本次选择不一致。',
   native_backend_unavailable: '微信组件未安装，请按项目说明安装后重试',
-  native_store_error: '无法打开微信资料，请检查资料目录或关闭正在使用它的应用',
+  native_store_error: '打不开本机微信资料',
+  native_store_validation: '微信资料库未通过检查，请保留原文件并反馈',
+  native_store_recovery: '微信资料库上次写入未完成，请保留原文件并反馈',
+  native_store_busy: '微信资料正被占用，请退出其他表情随行再试',
+  native_store_permissions: '微信资料目录权限异常，请检查当前用户的读写权限',
+  native_store_repair: '无法自动修复本机微信资料目录的权限，请截图反馈',
+  native_registry_permissions: '微信账号列表的文件权限异常',
+  native_registry_version: '微信资料版本不兼容，请使用新版表情随行',
+  native_key_invalid: '微信资料密钥文件异常，请保留原资料并反馈',
+  native_core_error: '微信组件初始化失败',
+  native_accounts_error: '无法读取本机微信账号列表',
   native_account_error: '无法初始化微信账号',
   native_runtime_error: '无法启动微信组件',
   work_dir_error: '无法读写应用工作目录',
@@ -208,14 +248,58 @@ function knownError(code) {
   return Object.hasOwn(errorMessages, key) ? errorMessages[key] : null;
 }
 
-function describe(code) {
-  if (typeof code === 'string' && (code === 'http_503' || code.startsWith('http_503:'))) {
-    const [, stage, reason] = code.split(':');
-    const action = wechatStages[stage] || '微信组件请求';
-    const detail = unavailableReasons[reason] || '服务暂时无法处理请求，可稍后重试';
-    return action + '失败。' + detail;
+const version = document.documentElement.dataset.version;
+const loginServices = {
+  heartbeat: ['心跳检查', 'PING'],
+  automatic_authentication: ['恢复登录', 'AUTO'],
+  saved_device_login: ['本机免扫码登录', 'DEVICE'],
+  qr_login: ['生成二维码', 'QR'],
+  login_poll: ['查询扫码结果', 'POLL'],
+  account_authentication: ['扫码后的账号认证', 'AUTH'],
+  native_envelope: ['验证登录响应', 'REPLY'],
+  other: ['登录验证', 'OTHER'],
+};
+const loginSteps = {
+  store: '打开本机资料', session: '检查登录状态', start: '申请二维码',
+  refresh: '刷新二维码', qr: '读取二维码',
+};
+
+function loginProblem(platform, status) {
+  const {code, service, serviceCode, step, state} = status;
+  const prefix = platform === 'qq' ? 'QQ' : 'WX';
+  if (platform === 'wechat' && Number.isInteger(serviceCode)) {
+    const [name, tag] = Object.hasOwn(loginServices, service) ? loginServices[service] : loginServices.other;
+    return `微信${name}未通过，请重新扫码。\nv${version} · WX-${tag} · 返回码 ${serviceCode}`;
   }
-  return knownError(code) || '暂时无法完成操作，请重试。';
+  const detail = code ? describe(code) : loginMessages[state] || '连接中断，请重试。';
+  const action = Object.hasOwn(loginSteps, step) ? loginSteps[step] : '';
+  const reason = code ? '' : `〔${state}〕`;
+  if (code?.startsWith('native_')) return `${detail}\nv${version} · ${prefix}-${step === 'store' ? 'STORE' : 'LOGIN'}`;
+  return `${action ? action + ' · ' : ''}${detail}${reason}\nv${version} · ${prefix}-LOGIN`;
+}
+
+function describe(code) {
+  // Keep paths, URLs, raw bridge exceptions and credentials out of reports.
+  const safe = typeof code === 'string' && /^[a-z][a-z0-9_-]{0,63}(:[a-zA-Z0-9_-]{1,100}){0,2}$/.test(code);
+  if (!safe) return '这一步没有完成，请重试。〔unknown〕';
+  const [key, stage, reason] = code.split(':');
+  let text = knownError(key) || knownError(code);
+  if (key.startsWith('http_') && stage) {
+    const action = Object.hasOwn(wechatStages, stage) ? wechatStages[stage] : '微信请求';
+    const detail = Object.hasOwn(unavailableReasons, reason) ? unavailableReasons[reason] :
+      knownError(reason) || text || '请稍后重试';
+    text = action + '失败。' + detail;
+  } else if (stage?.startsWith('os_') || stage?.startsWith('sqlite_')) {
+    const hints = {
+      os_2: '找不到所需文件', os_3: '找不到资料目录', os_5: '没有读写权限',
+      os_32: '文件正在使用中', os_33: '文件已被锁定', os_112: '磁盘空间不足',
+      os_183: '目录位置已有同名文件', os_267: '目录路径无效',
+      sqlite_5: '资料库正忙', sqlite_8: '资料库只读', sqlite_11: '资料库已损坏',
+      sqlite_13: '磁盘空间不足', sqlite_14: '无法打开资料库', sqlite_26: '资料库格式异常',
+    };
+    if (hints[stage]) text = `${text || '操作失败'} · ${hints[stage]}`;
+  }
+  return `${text || '这一步没有完成，请重试。'}〔${code}〕`;
 }
 
 function setText(id, text) {
@@ -223,8 +307,10 @@ function setText(id, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-function message(text, error = false) {
-  setText('message', text);
+function message(text, error = false, step = '') {
+  const operation = step || activeOperation;
+  const heading = error && operation ? `${operation} · v${version}\n` : '';
+  setText('message', heading + text);
   el('message').classList.toggle('error', error);
   el('message').parentElement.dataset.tone = error ? 'error' : 'neutral';
 }
@@ -279,7 +365,7 @@ function renderTargetConnection() {
   state.dataset.state = sameAccount ? 'awaiting_approval' : session.state;
   button.disabled = busy || favoritesLoading || switchingSource;
   const name = `导入 · ${platform} ${status}${account}`;
-  button.title = session.code ? `${name}\n${describe(session.code)}` : name;
+  button.title = session.code ? `${name}\n${loginProblem(target, session)}` : name;
   button.setAttribute('aria-label', name);
 }
 
@@ -320,7 +406,7 @@ function renderSourceActions() {
 
 function updateConnection(platform, status) {
   const previous = sessions[platform];
-  sessions[platform] = { state: status.state, code: status.code, account: status.account };
+  sessions[platform] = { state: status.state, code: status.code, account: status.account, service: status.service, serviceCode: status.serviceCode, step: status.step };
   renderTargetConnection();
   renderSourceActions();
   if (!el('workspace').hidden && (isAccountTransfer() || isExternal()) && platform === target) updateControls();
@@ -475,7 +561,7 @@ async function signIn(platform, onSuccess, trigger, refresh = false) {
     refresh = false;
     const now = Date.now();
     if (status.state === 'preparing' && now < preparationDeadline) deadline = now + loginTimeout;
-    if (status.state !== 'succeeded' && now > deadline) status = { state: 'expired' };
+    if (!terminalLoginStates.has(status.state) && status.state !== 'succeeded' && now > deadline) status = { state: 'expired' };
     const qqChanged = updateConnection(platform, status);
     if (status.state === 'succeeded') {
       if (!el('sign-in').hidden) returnFromLogin(onSuccess ? null : trigger);
@@ -508,7 +594,8 @@ async function signIn(platform, onSuccess, trigger, refresh = false) {
     showQr(awaitingScan && Boolean(knownQr) && status.qr === knownQr);
     const terminal = terminalLoginStates.has(status.state);
     const label = status.state === 'awaiting_scan' ? `请使用手机${app}扫码` : loginMessages[status.state];
-    const text = status.code ? describe(status.code) : label || '暂时无法连接，请重试。';
+    const text = terminal && !['cancelled', 'rejected', 'expired'].includes(status.state)
+      ? loginProblem(platform, status) : label || '暂时无法连接，请重试。';
     setText('login-status', text);
     el('login-status').classList.toggle('error', terminal);
     const canRefresh = status.state === 'awaiting_scan';
@@ -559,7 +646,7 @@ async function loadLibrary() {
   } catch (error) {
     if (current !== navigation || request !== libraryRequest) return;
     loadFailed = true;
-    message(`无法读取表情库 · ${describe(error.message)}`, true);
+    message(describe(error.message), true, '读取表情库');
   } finally {
     if (current === navigation && request === libraryRequest) {
       loading = false;
@@ -787,6 +874,9 @@ function refreshLibrary() {
   return loadLibrary();
 }
 
+// Only locally formatted messages may bypass the error-code formatter.
+class TaskProblem extends Error {}
+
 async function run(kind, input, preparedStart = null) {
   if (busy) return;
   const current = navigation;
@@ -803,6 +893,13 @@ async function run(kind, input, preparedStart = null) {
     if (!destination) return;
     registerArgs.push(null, destination);
   }
+  activeOperation = {
+    export: '导出 QQ 收藏', export_wechat: '导出微信收藏',
+    register: `导入${platforms[target].name}收藏`, favorites: `修改${platforms[target].name}收藏`,
+    external: `读取${platforms[routes[route].source].name}图片`,
+    telegram_pack: '创建 Telegram 表情包', save_telegram_pack: '保存 Telegram 表情包',
+    xhs_import: '导入小红书',
+  }[kind] || '迁移表情';
   busy = true;
   updateControls();
   showErrors([]);
@@ -832,7 +929,7 @@ async function run(kind, input, preparedStart = null) {
     if (start.cancelled) { message(''); return; }
     if (!start.ok) {
       if (start.error === 'douyin_login_required') webSessions.douyin = {state: 'idle'};
-      throw new Error(describe(start.error));
+      throw new TaskProblem(describe(start.error));
     }
     while (true) {
       const task = await api().task();
@@ -860,8 +957,9 @@ async function run(kind, input, preparedStart = null) {
       await wait(450);
     }
   } catch (error) {
-    message(error.message, true);
+    message(error instanceof TaskProblem ? error.message : describe(error.message), true);
   } finally {
+    activeOperation = '';
     busy = false;
     progress.hidden = true;
     el('stop').hidden = true;
@@ -947,7 +1045,7 @@ async function finishTask(kind, task) {
     const skipped = (result.results || []).filter(item => item.status === 'already_exists').length;
     const failures = (result.results || []).filter(item => !item.ok);
     const ended = { done: '完成', partial: '处理完成', paused: '已暂停', cancelled: '已停止' };
-    const error = result.error || failures.find(item => item.error?.startsWith('http_503'))?.error;
+    const error = result.error || failures.find(item => item.error)?.error || result.failed?.[0]?.error;
     const prefix = error ? describe(error) : ended[result.status] || describe(result.status);
     const skippedHint = skipped ? ` · 跳过 ${skipped} 张已有表情` : '';
     const refreshHint = loadFailed ? ' · 表情库刷新失败，请重试' : '';
@@ -960,7 +1058,7 @@ async function finishTask(kind, task) {
       const details = [];
       if (result.client === 'sdk') details.push('设备端自动化');
       if (Number.isInteger(result.http_status)) details.push(`HTTP ${result.http_status}`);
-      throw new Error([describe(result.error), ...details].join(' · '));
+      throw new TaskProblem([describe(result.error), ...details].join(' · '));
     }
     const failures = Array.isArray(result.failed) ? result.failed : [];
     if (result.folder) await openResultFolder(result.folder);
@@ -976,7 +1074,7 @@ async function finishTask(kind, task) {
   }
   if (result.folder) {
     if (isAccountTransfer() && !result.account) {
-      throw new Error('暂时无法识别来源账号，请重新登录后导出。');
+      throw new TaskProblem(describe('source_account_unknown'));
     }
     await openResultFolder(result.folder);
   } else {
@@ -985,12 +1083,12 @@ async function finishTask(kind, task) {
   const stopped = result.cancelled ? '已停止 · ' : '';
   const refreshHint = loadFailed ? ' · 表情库刷新失败，请重试' : '';
   if (kind === 'export') {
-    if (typeof result.copied !== 'number') throw new Error(describe(result.error || result.status));
+    if (typeof result.copied !== 'number') throw new TaskProblem(describe(result.error || result.status));
     const summary = `导出 ${result.copied} 张，复用 ${result.reused} 张，失败 ${result.failed.length} 张`;
     message(stopped + summary + refreshHint, loadFailed || result.failed.length > 0);
     showErrors(result.failed);
   } else {
-    if (typeof result.exported !== 'number') throw new Error(describe(result.error || result.status));
+    if (typeof result.exported !== 'number') throw new TaskProblem(describe(result.error || result.status));
     const summary = `已导出 ${result.exported} / ${result.total} 张，跳过 ${result.skipped.length} 张`;
     message(stopped + summary + refreshHint, loadFailed || result.skipped.length > 0);
     showErrors(result.skipped.map(item => ({ ...item, error: item.reason })));
@@ -1000,6 +1098,12 @@ async function finishTask(kind, task) {
 function showErrors(items) {
   const list = el('error-list');
   list.replaceChildren();
+  const first = items[0]?.error;
+  if (first && !el('message').textContent.includes(`〔${first}〕`)) {
+    const summary = el('message').textContent;
+    const failure = describe(first);
+    message(`${summary.split('\n').at(-1)} · ${failure}`, true);
+  }
   for (const item of items) {
     const li = document.createElement('li');
     li.textContent = `${item.name || `第 ${item.index} 张`} · ${describe(item.error)}`;
@@ -1268,7 +1372,7 @@ async function loadFavorites(platform) {
     useFavoriteCollection(result.collection);
     if (!savedFavorites.canReorder) favoriteStatus(describe('qq_reorder_unavailable'), true);
   } catch (error) {
-    if (request === favoritesRequest) favoriteStatus(describe(error.message), true);
+    if (request === favoritesRequest) message(describe(error.message), true, '读取收藏');
   } finally {
     if (request === favoritesRequest) {
       favoritesLoading = false;
