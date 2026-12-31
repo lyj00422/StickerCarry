@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import importlib.metadata
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,6 +11,8 @@ import sys
 import tempfile
 from urllib.request import urlopen
 
+import pefile
+from PyInstaller.archive.readers import CArchiveReader
 from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
 from build_qq_runtime import stage_qq_runtime, verify_node_zip
@@ -82,6 +85,27 @@ def stage_webview2(staging, local_installer):
     return installer
 
 
+def verify_python_dlls(exe):
+    """Check the frozen runtime without relying on the build machine's PATH."""
+    archive = CArchiveReader(str(exe))
+    files = {name.lower() for name in archive.toc}
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    missing = []
+    for name in archive.toc:
+        if Path(name).parent != Path(".") or not name.lower().endswith((".pyd", ".dll")):
+            continue
+        with pefile.PE(data=archive.extract(name), fast_load=True) as pe:
+            pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]])
+            for entry in getattr(pe, "DIRECTORY_ENTRY_IMPORT", ()):
+                dll = entry.dll.decode("ascii").lower()
+                if dll in files or dll.startswith(("api-ms-", "ext-ms-")):
+                    continue
+                if not (system / dll).is_file():
+                    missing.append(f"{name} -> {dll}")
+    if missing:
+        raise RuntimeError("Missing runtime DLLs: " + ", ".join(missing))
+
+
 def build_release(node_zip, installer, staging, version):
     app = staging / APP_NAME
     # .NET Framework may reject loose managed DLLs marked as Internet downloads.
@@ -130,6 +154,11 @@ def build_release(node_zip, installer, staging, version):
         for name in ("cv2", "numpy", "PyQt5", "PyQt6", "PySide2", "PySide6")
         for arg in ("--exclude-module", name)
     ]
+    # A venv based on Conda does not necessarily inherit the activated DLL path.
+    env = os.environ.copy()
+    conda_bin = Path(sys.base_prefix) / "Library" / "bin"
+    if conda_bin.is_dir():
+        env["PATH"] = str(conda_bin) + os.pathsep + env["PATH"]
     subprocess.run(
         [
             sys.executable,
@@ -166,8 +195,10 @@ def build_release(node_zip, installer, staging, version):
             str(ROOT / "stickercarry" / "__main__.py"),
         ],
         cwd=ROOT,
+        env=env,
         check=True,
     )
+    verify_python_dlls(app / f"{APP_NAME}.exe")
     stage_qq_runtime(node_zip, app / "runtime" / "qq", staging / "node-tools")
     for name in ("README.md", "README.en.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, app / name)

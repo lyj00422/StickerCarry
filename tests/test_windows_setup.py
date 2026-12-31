@@ -4,10 +4,20 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from stickercarry import windows_setup
+from stickercarry import cli, windows_setup
 
 
 class WindowsSetupTests(unittest.TestCase):
+    def test_frozen_import_failure_reports_only_the_component(self):
+        with (
+            patch.object(sys, "frozen", True, create=True),
+            patch.object(windows_setup, "_setup_error", return_value=1) as report,
+            patch("stickercarry.desktop.launch", side_effect=ImportError("private path", name="_ssl")),
+        ):
+            self.assertEqual(cli.main(["desktop"]), 1)
+            self.assertEqual(report.call_args.args[1], "import__ssl")
+            self.assertNotIn("private path", report.call_args.args[0])
+
     def test_existing_runtime_skips_installer(self):
         with patch.object(windows_setup, "webview2_installed", return_value=True):
             with patch.object(windows_setup, "_install_webview2") as install:

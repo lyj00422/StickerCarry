@@ -118,7 +118,8 @@ fn lock(path: &Path) -> Result<Lease> {
         .truncate(false)
         .mode(0o600)
         .custom_flags(wechat_platform::NOFOLLOW)
-        .open(path)?;
+        .open(path)
+        .context("cannot open storage lock file")?;
     f.try_lock_exclusive()
         .context("storage is already owned by another operation")?;
     Ok(Lease(vec![f]))
@@ -194,8 +195,8 @@ impl Store {
         Self::open_inner(root, false)
     }
     fn open_inner(root: &Path, initialize: bool) -> Result<Self> {
-        private_dir(root)?;
-        let root = fs::canonicalize(root)?;
+        private_dir(root).context("cannot prepare storage directory")?;
+        let root = fs::canonicalize(root).context("cannot resolve storage directory")?;
         let lease = lock(&root.join("owner.lock"))?;
         let db_path = root.join("registry.sqlite");
         if !db_path.exists() {
@@ -203,8 +204,10 @@ impl Store {
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
-                .open(&db_path)?
-                .sync_all()?;
+                .open(&db_path)
+                .context("cannot create registry")?
+                .sync_all()
+                .context("cannot flush registry")?;
         }
         let m = fs::symlink_metadata(&db_path)?;
         if !m.is_file() || !wechat_platform::private_path(&db_path)? {

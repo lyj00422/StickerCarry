@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import __version__
+
 WEBVIEW2_INSTALLER = "MicrosoftEdgeWebview2Setup.exe"
 _WEBVIEW2_KEY = r"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
@@ -40,13 +42,16 @@ def _install_webview2(installer):
     except subprocess.TimeoutExpired:
         return "setup_timeout"
     except OSError as exc:
-        return str(exc)
+        return f"os_{exc.winerror}" if getattr(exc, "winerror", None) else "setup_failed"
     finally:
         set_dll_directory(str(installer.parent))
 
 
-def _setup_error(message):
-    ctypes.windll.user32.MessageBoxW(None, message, "StickerCarry", 0x10)
+def _setup_error(message, code="webview2"):
+    ctypes.windll.user32.MessageBoxW(
+        None, f"{message}\n\nv{__version__} · START · {code}", "StickerCarry", 0x10
+    )
+    return 1
 
 
 def ensure_webview2():
@@ -55,7 +60,7 @@ def ensure_webview2():
     bundle = getattr(sys, "_MEIPASS", None)
     installer = Path(bundle) / WEBVIEW2_INSTALLER if bundle else None
     if not installer or not installer.is_file():
-        _setup_error("未找到 Microsoft Edge WebView2 运行时或安装组件。请重新解压完整的 Windows 发布包。")
+        _setup_error("缺少 WebView2 安装组件，请重新解压完整的 Windows 包。", "webview2_missing")
         return False
     result = _install_webview2(installer)
     if webview2_installed():

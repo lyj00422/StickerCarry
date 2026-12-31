@@ -118,9 +118,71 @@ class NativeStickerTests(unittest.TestCase):
             unrelated.write_text("preserve")
             args = build_parser().parse_args(["desktop", "--work-dir", temporary])
             app = Desktop(args)
-            self.assertEqual(app.connection("wechat")["code"], "native_store_repair")
+            self.assertEqual(app.connection("wechat")["code"], "native_store_unknown")
+            self.assertTrue(app.login()["canSeparate"])
+            self.assertEqual(app.login(separate=True), {"state": "idle"})
+            del app
+            self.assertEqual(Desktop(args).connection("wechat"), {"state": "idle"})
+            separate = Path(temporary) / "StickerCarry" / "wechat-embedded"
+            self.assertTrue((separate / "registry.sqlite").is_file())
             self.assertEqual(unrelated.read_text(), "preserve")
             self.assertEqual(list(root.iterdir()), [unrelated])
+
+    @unittest.skipUnless(os.name == "nt", "Windows inherited permissions")
+    def test_interrupted_first_launch_keeps_empty_lock_and_opens_store(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+            os.environ, LOCALAPPDATA=temporary
+        ):
+            root = Path(temporary) / "QQ-WX-Bridge" / "wechat-embedded"
+            root.mkdir(parents=True)
+            lock = root / "owner.lock"
+            lock.touch()
+            original = lock.stat()
+            args = build_parser().parse_args(["desktop", "--work-dir", temporary])
+            self.assertEqual(Desktop(args).connection("wechat"), {"state": "idle"})
+            self.assertTrue(os.path.samestat(original, lock.stat()))
+            self.assertTrue((root / "registry.sqlite").is_file())
+
+    def test_busy_store_never_switches_to_another_directory(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+            os.environ, LOCALAPPDATA=temporary
+        ):
+            args = build_parser().parse_args(["desktop", "--work-dir", temporary])
+            owner = Desktop(args)
+            self.assertEqual(owner.connection("wechat"), {"state": "idle"})
+            app = Desktop(args)
+            for separate in (False, True):
+                result = app.login(separate=separate)
+                self.assertEqual(result["code"], "native_store_busy")
+                self.assertEqual(result["step"], "store")
+                self.assertNotIn("canSeparate", result)
+            self.assertFalse((Path(temporary) / "StickerCarry").exists())
+            del owner
+            self.assertEqual(app.login(separate=True), {"state": "idle"})
+            self.assertFalse(app._separate_store.exists())
+            del app
+
+    @unittest.skipUnless(os.name == "nt", "Windows read-only file errors")
+    def test_read_only_store_reports_exact_file_stage_without_a_path(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+            os.environ, LOCALAPPDATA=temporary
+        ):
+            args = build_parser().parse_args(["desktop", "--work-dir", temporary])
+            self.assertEqual(Desktop(args).connection("wechat"), {"state": "idle"})
+            root = Path(temporary) / "QQ-WX-Bridge" / "wechat-embedded"
+            for name, code in (
+                ("owner.lock", "native_store_lock:os_5"),
+                ("registry.sqlite", "native_registry_access:os_5"),
+            ):
+                with self.subTest(name=name):
+                    path = root / name
+                    path.chmod(0o444)
+                    try:
+                        self.assertEqual(Desktop(args).login(), {
+                            "state": "error", "step": "store", "code": code, "canSeparate": True,
+                        })
+                    finally:
+                        path.chmod(0o600)
 
     @unittest.skipUnless(os.name == "nt", "Windows inherited permissions")
     def test_default_store_repairs_inherited_permissions_and_preserves_data(self):

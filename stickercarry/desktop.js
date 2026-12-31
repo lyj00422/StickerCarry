@@ -139,11 +139,21 @@ const errorMessages = {
   telegram_pack_mismatch: 'Telegram 返回的表情包与本次选择不一致。',
   native_backend_unavailable: '微信组件未安装，请按项目说明安装后重试',
   native_store_error: '打不开本机微信资料',
+  native_store_directory: '无法创建或保护微信资料目录',
+  native_store_path: '无法定位微信资料目录',
+  native_store_lock: '打不开微信资料的锁文件',
+  native_registry_create: '无法创建微信账号列表',
+  native_registry_write: '微信账号列表无法写入磁盘',
+  native_registry_access: '微信账号列表无法读写',
+  native_registry_files: '微信资料文件或权限异常，已停止读取',
   native_store_validation: '微信资料库未通过检查，请保留原文件并反馈',
   native_store_recovery: '微信资料库上次写入未完成，请保留原文件并反馈',
   native_store_busy: '微信资料正被占用，请退出其他表情随行再试',
   native_store_permissions: '微信资料目录权限异常，请检查当前用户的读写权限',
   native_store_repair: '无法自动修复本机微信资料目录的权限，请截图反馈',
+  native_store_acl: '旧资料有单独设置的权限，未自动修改',
+  native_store_unknown: '旧目录里有无法识别的文件，已保留原样',
+  native_store_unsafe: '资料路径指向其他位置或不是文件夹，已停止读取',
   native_registry_permissions: '微信账号列表的文件权限异常',
   native_registry_version: '微信资料版本不兼容，请使用新版表情随行',
   native_key_invalid: '微信资料密钥文件异常，请保留原资料并反馈',
@@ -260,8 +270,10 @@ const loginServices = {
   other: ['登录验证', 'OTHER'],
 };
 const loginSteps = {
-  store: '打开本机资料', session: '检查登录状态', start: '申请二维码',
-  refresh: '刷新二维码', qr: '读取二维码',
+  store: ['原资料目录', 'STORE'], separate: ['新资料目录', 'STORE-NEW'],
+  session: ['检查登录状态', 'SESSION'], start: ['申请二维码', 'START'],
+  refresh: ['刷新二维码', 'REFRESH'], qr: ['读取二维码', 'QR-READ'],
+  load: ['读取登录进度', 'LOAD'], save: ['保存登录进度', 'SAVE'],
 };
 
 function loginProblem(platform, status) {
@@ -272,10 +284,10 @@ function loginProblem(platform, status) {
     return `微信${name}未通过，请重新扫码。\nv${version} · WX-${tag} · 返回码 ${serviceCode}`;
   }
   const detail = code ? describe(code) : loginMessages[state] || '连接中断，请重试。';
-  const action = Object.hasOwn(loginSteps, step) ? loginSteps[step] : '';
+  const [action, tag] = Object.hasOwn(loginSteps, step) ? loginSteps[step]
+    : Object.hasOwn(loginServices, service) ? loginServices[service] : ['', 'LOGIN'];
   const reason = code ? '' : `〔${state}〕`;
-  if (code?.startsWith('native_')) return `${detail}\nv${version} · ${prefix}-${step === 'store' ? 'STORE' : 'LOGIN'}`;
-  return `${action ? action + ' · ' : ''}${detail}${reason}\nv${version} · ${prefix}-LOGIN`;
+  return `${action ? action + ' · ' : ''}${detail}${reason}\nv${version} · ${prefix}-${tag}`;
 }
 
 function describe(code) {
@@ -294,10 +306,15 @@ function describe(code) {
       os_2: '找不到所需文件', os_3: '找不到资料目录', os_5: '没有读写权限',
       os_32: '文件正在使用中', os_33: '文件已被锁定', os_112: '磁盘空间不足',
       os_183: '目录位置已有同名文件', os_267: '目录路径无效',
+      os_19: '磁盘写保护', os_206: '路径过长', os_225: '文件被安全软件拦截',
+      os_126: '缺少运行组件', os_193: '运行组件格式不兼容',
+      os_1314: '当前用户权限不足', os_1336: '目录权限设置无效',
+      sqlite_6: '资料库已锁定', sqlite_10: '磁盘读写异常',
       sqlite_5: '资料库正忙', sqlite_8: '资料库只读', sqlite_11: '资料库已损坏',
       sqlite_13: '磁盘空间不足', sqlite_14: '无法打开资料库', sqlite_26: '资料库格式异常',
     };
-    if (hints[stage]) text = `${text || '操作失败'} · ${hints[stage]}`;
+    const hint = hints[stage] || (/^sqlite_\d+$/.test(stage) && hints['sqlite_' + (Number(stage.slice(7)) & 255)]);
+    if (hint) text = `${text || '操作失败'} · ${hint}`;
   }
   return `${text || '这一步没有完成，请重试。'}〔${code}〕`;
 }
@@ -533,7 +550,7 @@ function openAccount(platform, trigger) {
   el('account-dialog').showModal();
 }
 
-async function signIn(platform, onSuccess, trigger, refresh = false) {
+async function signIn(platform, onSuccess, trigger, refresh = false, separate = false) {
   const current = ++loginGeneration;
   loginIntent = { platform, onSuccess, trigger };
   const app = platforms[platform].name;
@@ -544,6 +561,7 @@ async function signIn(platform, onSuccess, trigger, refresh = false) {
   let knownQr = null;
   let start = true;
   let showedLogin = false;
+  el('separate-store').hidden = true;
   if (!el('sign-in').hidden) {
     showQr(false);
     el('qr').removeAttribute('src');
@@ -553,12 +571,13 @@ async function signIn(platform, onSuccess, trigger, refresh = false) {
   while (current === loginGeneration) {
     let status;
     try {
-      status = await (platform === 'qq' ? api().login_qq(start, knownQr) : api().login(start, knownQr, refresh));
+      status = await (platform === 'qq' ? api().login_qq(start, knownQr) : api().login(start, knownQr, refresh, separate));
     } catch (error) {
       status = { state: 'error', code: error.message };
     }
     if (current !== loginGeneration) return;
     refresh = false;
+    separate = false;
     const now = Date.now();
     if (status.state === 'preparing' && now < preparationDeadline) deadline = now + loginTimeout;
     if (!terminalLoginStates.has(status.state) && status.state !== 'succeeded' && now > deadline) status = { state: 'expired' };
@@ -594,13 +613,14 @@ async function signIn(platform, onSuccess, trigger, refresh = false) {
     showQr(awaitingScan && Boolean(knownQr) && status.qr === knownQr);
     const terminal = terminalLoginStates.has(status.state);
     const label = status.state === 'awaiting_scan' ? `请使用手机${app}扫码` : loginMessages[status.state];
-    const text = terminal && !['cancelled', 'rejected', 'expired'].includes(status.state)
+    const text = terminal
       ? loginProblem(platform, status) : label || '暂时无法连接，请重试。';
     setText('login-status', text);
     el('login-status').classList.toggle('error', terminal);
     const canRefresh = status.state === 'awaiting_scan';
     setText('retry', canRefresh ? '刷新二维码' : '重试');
     el('retry').hidden = !canRefresh && !terminal;
+    el('separate-store').hidden = !(platform === 'wechat' && terminal && status.canSeparate);
     if (terminal) {
       loginIntent.finished = true;
       return;
@@ -865,7 +885,7 @@ async function pick() {
       await refreshLibrary();
     }
   } catch (error) {
-    if (current === navigation) message(describe(error.message), true);
+    if (current === navigation) message(describe(error.message), true, '选择文件夹');
   }
 }
 
@@ -1449,7 +1469,7 @@ el('logout').addEventListener('click', async event => {
     el('account-dialog').close();
     message('已退出' + platforms[platform].name + '登录。');
   } catch (error) {
-    setText('account-dialog-status', describe(error.message));
+    setText('account-dialog-status', `退出${platforms[platform].name} · v${version}\n${describe(error.message)}`);
   } finally {
     button.disabled = false;
   }
@@ -1607,6 +1627,9 @@ renderRouteMap();
 el('retry').addEventListener('click', () => {
   if (loginIntent) signIn(loginIntent.platform, loginIntent.onSuccess, loginIntent.trigger, !loginIntent.finished);
 });
+el('separate-store').addEventListener('click', () => {
+  if (loginIntent?.platform === 'wechat') signIn('wechat', loginIntent.onSuccess, loginIntent.trigger, false, true);
+});
 el('back').addEventListener('click', () => returnFromLogin(loginIntent?.trigger));
 el('home').addEventListener('click', () => {
   if (managing && !leaveDraft()) return;
@@ -1668,7 +1691,7 @@ el('change-source-account').addEventListener('click', async () => {
     updateConnection(source, {state: 'idle'});
     if (current === navigation) void signIn(source, null, el('export'));
   } catch (error) {
-    if (current === navigation) message(describe(error.message), true);
+    if (current === navigation) message(describe(error.message), true, '切换来源账号');
   } finally {
     switchingSource = false;
     updateControls();
@@ -1688,7 +1711,7 @@ async function connectWebSource(source, switchAccount = false) {
   } catch (error) {
     if (generation === webLoginGeneration) {
       webSessions[source] = {state: 'idle'};
-      message(describe(error.message), true);
+      message(describe(error.message), true, `连接${platforms[source].name}`);
     }
     return;
   } finally {
@@ -1966,7 +1989,7 @@ el('stop').addEventListener('click', async event => {
     await api().stop();
   } catch (error) {
     if (!button.hidden) button.disabled = false;
-    message(describe(error.message), true);
+    message(describe(error.message), true, '停止任务');
   }
 });
 el('prev').addEventListener('click', () => { page--; renderGrid(); });

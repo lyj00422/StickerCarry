@@ -157,6 +157,22 @@ class DesktopUiTests(unittest.TestCase):
         expect(status).to_contain_text("占用")
         expect(status).to_contain_text("native_store_busy")
         expect(status).not_to_contain_text("WX-AUTH")
+        separate = page.locator("#separate-store")
+        expect(separate).to_be_hidden()
+        page.evaluate("""mock.sessions.wechat = {
+            state:'error', code:'native_store_acl', step:'store', canSeparate:true
+        }""")
+        page.locator("#retry").click()
+        expect(separate).to_be_visible()
+        page.evaluate("""window.pywebview.api.login = async (...args) => {
+            mock.calls.push(args);
+            return {state:'error', code:'native_store_error:os_5', step:'separate'};
+        }""")
+        separate.click()
+        expect(status).to_contain_text("WX-STORE-NEW")
+        expect(status).to_contain_text("没有读写权限")
+        expect(separate).to_be_hidden()
+        self.assertEqual(page.evaluate("mock.calls.at(-1)"), [True, None, False, True])
         self.assertEqual(self.errors, [])
 
     def test_qq_refresh_hides_old_code_until_new_code_arrives(self):

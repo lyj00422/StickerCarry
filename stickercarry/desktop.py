@@ -32,7 +32,7 @@ from .sticker_api import (
     make_client,
     registration_lock,
 )
-from .windows_setup import ensure_webview2
+from .windows_setup import _setup_error, ensure_webview2
 
 _ACTIVE_LOGIN = {
     "starting",
@@ -46,6 +46,16 @@ _ACTIVE_LOGIN = {
 _EXPORT_PLATFORMS = {"qq": "QQ", "wechat": "微信"}
 _COLLECTION_FOLDERS = {"telegram": "Telegram", "douyin": "抖音"}
 _LOCAL_STAGING = "本地素材"
+_SEPARATE_STORE_ERRORS = {
+    "native_store_acl", "native_store_permissions", "native_store_unknown",
+    "native_store_unsafe", "native_registry_permissions", "native_store_validation",
+    "native_store_recovery", "native_key_invalid", "native_store_error:sqlite_8",
+    "native_store_error:sqlite_14", "native_store_error:sqlite_26",
+    "native_store_error:os_5", "native_store_repair:os_5", "native_core_error:os_5",
+    "native_store_directory", "native_store_directory:os_5", "native_store_path:os_5",
+    "native_store_lock:os_5", "native_registry_access:os_5", "native_registry_create:os_5",
+    "native_registry_files",
+}
 
 
 class Desktop:
@@ -59,6 +69,7 @@ class Desktop:
         self._export_root = None
         self._export_accounts = {}
         self._wechat_slot = self._pipeline.work_dir / "wechat-account.json"
+        self._separate_store = self._pipeline.work_dir / "wechat-separate.flag"
         self._folders = []
         legacy_default = (
             Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
@@ -150,7 +161,7 @@ class Desktop:
                 ):
                     shutil.rmtree(root)
 
-    def _get_client(self):
+    def _get_client(self, separate=False):
         """在桌面会话中复用同一个微信核心。"""
         with self._client_lock:
             if self._client is None:
@@ -161,7 +172,10 @@ class Desktop:
                     except (UnicodeError, json.JSONDecodeError):
                         raise StickerApiError("login_state_invalid") from None
                     args = type(args)(**{**vars(args), "account": account})
-                client = make_client(args)
+                use_separate = separate or self._separate_store.is_file()
+                client = make_client(args, separate=use_separate)
+                if separate:
+                    self._separate_store.touch()
                 namespace = sha256(client.journal_namespace.encode()).hexdigest()
                 name = f"login-embedded-{namespace}.json"
                 self._login_path = self._pipeline.work_dir / name
@@ -177,7 +191,7 @@ class Desktop:
                 client._id({"id": data["attempt"]}) if data.get("attempt") else None
             )
             return key, attempt
-        except (OSError, ValueError, KeyError, TypeError, StickerApiError):
+        except (FileNotFoundError, ValueError, KeyError, TypeError, StickerApiError):
             return None, None
 
     def _save_login(self, key, attempt=None):
@@ -237,35 +251,51 @@ class Desktop:
             state["qr"] = generation
         return state
 
-    def login(self, start=False, known_qr=None, refresh=False):
+    def login(self, start=False, known_qr=None, refresh=False, separate=False):
         """串行处理微信登录和二维码读取。"""
         with self._login_lock:
-            return self._poll_login(start, known_qr, refresh)
+            return self._poll_login(start, known_qr, refresh, separate)
 
-    def _poll_login(self, start, known_qr, refresh):
+    def _poll_login(self, start, known_qr, refresh, separate):
         """开始新登录操作，或轮询已有登录。"""
         step = "store"
         try:
-            client = self._get_client()
-            step = "session"
+            if not self._args.wechat_data_dir and self._separate_store.is_file():
+                step = "separate"
+            try:
+                client = self._get_client()
+            except StickerApiError as error:
+                # Retry the original directory first. Never switch on a lock conflict.
+                if (step != "store" or self._args.wechat_data_dir
+                        or str(error) not in _SEPARATE_STORE_ERRORS):
+                    raise
+                if not separate:
+                    return {"state": "error", "step": step, "code": str(error), "canSeparate": True}
+                step = "separate"
+                client = self._get_client(separate=True)
+            step = "load"
             key, attempt = self._load_login(client)
+            step = "session"
             state = self._login_state(client, attempt)
             if refresh and state["state"] == "awaiting_scan":
                 step = "refresh"
                 cancelled = client._request("DELETE", f"/login-attempts/{attempt}")
                 state = {"state": cancelled["state"]}
             if start and state["state"] not in _ACTIVE_LOGIN | {"succeeded"}:
-                step = "start"
                 if attempt or not key:
                     key = f"qqwx-desktop-{uuid.uuid4()}"
+                    step = "save"
                     self._save_login(key)
+                step = "start"
                 operation = client._request(
                     "POST",
                     "/login-attempts",
                     payload={"strategy": "qr", "timeoutSeconds": 900},
                     key=key,
                 )
-                self._save_login(key, client._id(operation))
+                attempt = client._id(operation)
+                step = "save"
+                self._save_login(key, attempt)
                 return {"state": "starting"}
             generation = state.get("qr")
             if generation is not None and state["state"] in {
@@ -852,9 +882,7 @@ class Desktop:
         try:
             return self._qq_bridge.login(start, known_qr)
         except (OSError, StickerApiError) as error:
-            code = (
-                str(error) if isinstance(error, StickerApiError) else "qq_runtime_error"
-            )
+            code = str(error) if isinstance(error, StickerApiError) else _io_code(error)
             return {"state": "error", "code": code}
 
     def connection(self, platform):
@@ -867,9 +895,8 @@ class Desktop:
             return self._wechat_connection(self._get_client())
         except StickerApiError as error:
             return {"state": "error", "code": str(error)}
-        except OSError:
-            code = "qq_runtime_error" if platform == "qq" else "work_dir_error"
-            return {"state": "error", "code": code}
+        except OSError as error:
+            return {"state": "error", "code": _io_code(error)}
 
     def logout(self, platform):
         if platform not in _EXPORT_PLATFORMS:
@@ -896,7 +923,9 @@ class Desktop:
                         del client
                 self._favorites.pop(platform, None)
             return {"ok": True}
-        except (OSError, StickerApiError, ValueError) as error:
+        except OSError as error:
+            return {"ok": False, "error": _io_code(error)}
+        except (StickerApiError, ValueError) as error:
             return {"ok": False, "error": str(error)}
 
     def _export_path(self, platform, folder):
@@ -1140,7 +1169,9 @@ class Desktop:
             else:
                 raise ValueError("invalid_platform")
             return {"ok": True, "collection": self._remember_favorites(platform, saved)}
-        except (OSError, StickerApiError, ValueError) as error:
+        except OSError as error:
+            return {"ok": False, "error": _io_code(error)}
+        except (StickerApiError, ValueError) as error:
             return {"ok": False, "error": str(error)}
 
     def favorite_thumbnail(self, platform, identity, revision):
@@ -1442,15 +1473,6 @@ def _desktop_html():
     return template.replace("<!-- telegram-stickers-guide.png -->", base64.b64encode(guide).decode("ascii"), 1)
 
 
-def _startup_error(message, code):
-    import ctypes
-
-    ctypes.windll.user32.MessageBoxW(
-        None, f"{message}\n\nv{__version__} · START · {code}", "StickerCarry", 0x10
-    )
-    return 1
-
-
 def launch(args):
     """使用 WebView2 打开应用，不监听额外 HTTP 端口。"""
     if os.name != "nt":
@@ -1482,9 +1504,9 @@ def launch(args):
     except StickerApiError as error:
         if str(error) != "registration_busy":
             raise
-        return _startup_error("程序已在运行，请切换到已打开的窗口。", "desktop_busy")
+        return _setup_error("程序已在运行，请切换到已打开的窗口。", "desktop_busy")
     except OSError as error:
-        return _startup_error("无法读写工作目录，请检查权限和剩余空间。", _io_code(error))
+        return _setup_error("无法读写工作目录，请检查权限和剩余空间。", _io_code(error))
     finally:
         api._qq_bridge.close()
     return 0

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import struct
 import time
 import uuid
@@ -310,12 +311,25 @@ class EmbeddedStickerApi(_StickerOperations):
         return result
 
 
-def make_client(args):
+def make_client(args, *, separate=False):
     """加载微信扩展，使用独立账号资料。"""
     wait = getattr(args, "wait", 120)
+    if args.wechat_data_dir:
+        return EmbeddedStickerApi(args.account, args.wechat_data_dir, wait)
     default_dir = (
         Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share")
-        / "QQ-WX-Bridge"
+        / ("StickerCarry" if separate else "QQ-WX-Bridge")
         / "wechat-embedded"
     )
-    return EmbeddedStickerApi(args.account, args.wechat_data_dir or default_dir, wait)
+    # Check before resolve() so a junction cannot redirect the app's private store.
+    if os.name == "nt":
+        for path in (default_dir.parent, default_dir):
+            try:
+                attrs = path.lstat().st_file_attributes
+            except FileNotFoundError:
+                break
+            except OSError as error:
+                raise StickerApiError(f"native_store_error:os_{error.winerror}") from None
+            if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT or not attrs & stat.FILE_ATTRIBUTE_DIRECTORY:
+                raise StickerApiError("native_store_unsafe")
+    return EmbeddedStickerApi(args.account, default_dir, wait)

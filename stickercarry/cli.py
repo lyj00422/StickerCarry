@@ -75,9 +75,22 @@ def main(argv=None):
     if args.command is None:
         args = parser.parse_args(["desktop"])
     if args.command == "desktop":
-        from .desktop import launch
+        try:
+            from .desktop import launch
 
-        return launch(args)
+            return launch(args)
+        except ImportError as error:
+            if not getattr(sys, "frozen", False):
+                raise
+            from .windows_setup import _setup_error
+
+            module = error.name or "unknown"
+            if not all(part.isidentifier() for part in module.split(".")):
+                module = "unknown"
+            return _setup_error(
+                "启动组件加载失败，请重新解压新版安装包。若仍失败，请截图反馈。",
+                f"import_{module}",
+            )
     try:
         result = _run_command(args)
     except (OSError, StickerApiError, ValueError) as error:

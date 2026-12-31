@@ -25,7 +25,21 @@ fn error(code: &'static str) -> PyErr {
 // Only stable stages and numeric codes may cross the desktop boundary.
 fn store_error(stage: &'static str, cause: anyhow::Error) -> PyErr {
     let message = cause.to_string();
-    match message.as_str() {
+    let stage = match message.as_str() {
+        "cannot prepare storage directory" => "native_store_directory",
+        "cannot resolve storage directory" => "native_store_path",
+        "cannot open storage lock file" => "native_store_lock",
+        "cannot create registry" => "native_registry_create",
+        "cannot flush registry" => "native_registry_write",
+        "database must be readable and writable; existing files preserved" => {
+            "native_registry_access"
+        }
+        "database family must contain regular files"
+        | "database family must be private and stable"
+        | "database must be private and stable" => return error("native_registry_files"),
+        "unsafe store path" => return error("native_store_unsafe"),
+        "explicit store permissions" => return error("native_store_acl"),
+        "unrecognized store" => return error("native_store_unknown"),
         text if text.starts_with("cannot validate ") => return error("native_store_validation"),
         text if text.starts_with("cannot open ") && text.contains("back up this file") => {
             return error("native_store_recovery")
@@ -36,8 +50,8 @@ fn store_error(stage: &'static str, cause: anyhow::Error) -> PyErr {
         }
         "unsupported registry schema version" => return error("native_registry_version"),
         "storage key must be an owner-only 32-byte file" => return error("native_key_invalid"),
-        _ => {}
-    }
+        _ => stage,
+    };
     if let Some(sql) = cause
         .downcast_ref::<rusqlite::Error>()
         .and_then(|e| e.sqlite_error())
@@ -48,7 +62,7 @@ fn store_error(stage: &'static str, cause: anyhow::Error) -> PyErr {
         if let Some(code) = io.raw_os_error() {
             return PyRuntimeError::new_err(format!("{stage}:os_{code}"));
         }
-        if io.kind() == std::io::ErrorKind::PermissionDenied {
+        if stage == "native_store_error" && io.kind() == std::io::ErrorKind::PermissionDenied {
             return error("native_store_permissions");
         }
     }
@@ -61,11 +75,14 @@ fn prepare_default_store(root: &Path) -> anyhow::Result<()> {
         return Ok(());
     };
     let parent = Path::new(&local).join("QQ-WX-Bridge");
-    if root != parent.join("wechat-embedded") || !root.try_exists()? {
+    if root != parent.join("wechat-embedded") {
         return Ok(());
     }
     for directory in [&parent as &Path, root] {
-        let meta = std::fs::symlink_metadata(directory)?;
+        let meta = match std::fs::symlink_metadata(directory) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        };
         anyhow::ensure!(
             meta.is_dir() && !wechat_platform::is_link(&meta),
             "unsafe store path"
@@ -76,12 +93,25 @@ fn prepare_default_store(root: &Path) -> anyhow::Result<()> {
     }
     // SetSecurityInfo can propagate inherited permissions. Only repair an empty
     // directory or a recognized app store, never an arbitrary data directory.
+    // A first launch can stop after acquiring the lease, before creating SQLite.
+    // Keep the file in place: Store::open still has to take the exclusive lock.
     let registry = root.join("registry.sqlite");
-    if std::fs::read_dir(root)?.next().transpose()?.is_some() {
+    if registry.is_file() {
         anyhow::ensure!(
-            registry.is_file() && wechat_platform::owned_path(&registry)?,
+            wechat_platform::owned_path(&registry)?,
             "unrecognized store"
         );
+    } else {
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            anyhow::ensure!(
+                entry.file_name() == "owner.lock"
+                    && entry.file_type()?.is_file()
+                    && entry.metadata()?.len() == 0
+                    && wechat_platform::owned_path(&entry.path())?,
+                "unrecognized store"
+            );
+        }
     }
     anyhow::ensure!(
         wechat_platform::protect_inherited_directory(root)?,

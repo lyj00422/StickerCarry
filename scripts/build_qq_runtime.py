@@ -96,13 +96,16 @@ def prune_dev_files(runtime):
         package = runtime / name
         extras = (
             ".github", ".husky", "test", "tests", "types/tests", "benchmarks",
-            "examples", "docs", "fixtures", "test.js", "bench.js", "benchmark.js",
+            "examples", "example.js", "docs", "fixtures", "test.js", "bench.js", "benchmark.js",
+            "eslint.config.js", "tsconfig.json",
             "index.test-d.ts", "types/index.tst.ts", ".travis.yml", ".taprc",
             ".gitattributes", ".eslintignore", ".prettierignore", ".nojekyll",
             ".editorconfig", "inc-version.sh",
         )
         if name == "node_modules/zod":
             extras += ("src",)
+        if name == "node_modules/@pinojs/redact":
+            extras += ("scripts",)
         for extra in extras:
             path = package / extra
             if path.is_dir():
