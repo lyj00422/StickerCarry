@@ -15,7 +15,7 @@ class WindowsSetupTests(unittest.TestCase):
             patch("stickercarry.desktop.launch", side_effect=ImportError("private path", name="_ssl")),
         ):
             self.assertEqual(cli.main(["desktop"]), 1)
-            self.assertEqual(report.call_args.args[1], "import__ssl")
+            self.assertEqual(report.call_args.args[1], "S01")
             self.assertNotIn("private path", report.call_args.args[0])
 
     def test_existing_runtime_skips_installer(self):
@@ -46,7 +46,7 @@ class WindowsSetupTests(unittest.TestCase):
                 patch.object(windows_setup, "_setup_error") as error,
             ):
                 self.assertFalse(windows_setup.ensure_webview2())
-                self.assertIn("0x80004005", error.call_args.args[0])
+                self.assertEqual(error.call_args.args[1], "S13")
 
     def test_registry_skips_zero_version_and_checks_machine_install(self):
         registry = MagicMock(KEY_READ=0x20019, KEY_WOW64_32KEY=0x200, REG_SZ=1)

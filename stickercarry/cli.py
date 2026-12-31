@@ -84,12 +84,12 @@ def main(argv=None):
                 raise
             from .windows_setup import _setup_error
 
-            module = error.name or "unknown"
-            if not all(part.isidentifier() for part in module.split(".")):
-                module = "unknown"
+            code = {
+                "_ssl": "S01", "_ctypes": "S02", "_hashlib": "S03", "_bz2": "S04",
+                "_lzma": "S05", "_decimal": "S06", "pyexpat": "S07", "webview": "S08",
+            }.get(error.name, "S00")
             return _setup_error(
-                "启动组件加载失败，请重新解压新版安装包。若仍失败，请截图反馈。",
-                f"import_{module}",
+                "启动组件加载失败，请重新解压新版压缩包。", code,
             )
     try:
         result = _run_command(args)

@@ -82,156 +82,157 @@ const loginMessages = {
   expired: '二维码已过期', failed: '登录失败', rejected: '手机端拒绝了此次登录',
   cancelled: '登录已取消', needs_login: '需要扫码登录',
 };
+// Stable support codes. Only display the short code and approved text, never raw exceptions.
 const errorMessages = {
-  telegram_desktop_not_found: '未找到已登录的 Telegram Desktop。',
-  telegram_local_data_locked: '无法读取 Telegram 本机资料，请确认客户端已登录。',
-  telegram_cache_index_locked: '无法读取 Telegram 缓存索引。请右键点击系统托盘中的 Telegram 图标，选择“退出 Telegram”，再重试按贴纸包读取。',
-  telegram_pack_index_unavailable: '无法读取贴纸包索引或缓存索引。请稍等片刻后重试。',
-  telegram_installed_packs_empty: '默认 Telegram 账户没有已添加的贴纸包，请先在客户端打开并加载贴纸。',
-  telegram_cache_file_invalid: '缓存原图缺失以外的校验失败。',
-  telegram_source_write_failed: '无法保存 Telegram 贴纸文件。',
-  task_failed: '任务意外中断，请把此提示截图反馈。',
-  file_error: '文件读写失败，请检查权限和可用空间',
-  source_account_unknown: '暂时无法识别来源账号，请重新登录后导出。',
-  login_failed: '微信登录未完成，请重新扫码',
-  login_state_invalid: '本机登录记录无法读取，请重启后再试',
-  invalid_daemon_response: '微信组件返回的数据不完整，请重试',
-  http_400: '请求格式有误，请更新后重试',
-  http_401: '微信授权已失效，请重新登录',
-  http_403: '请求被拒绝，请检查账号权限',
-  http_404: '找不到这条记录，请刷新后重试',
-  http_408: '请求超时，请检查网络',
-  http_413: '图片太大，请缩小后再试',
-  http_429: '操作过于频繁，请稍后重试',
-  http_500: '微信组件处理出错，请重试',
-  http_502: '微信服务暂时无法连接，请稍后重试',
-  http_504: '等待微信响应超时，请稍后重试',
-  job_failed: '微信任务执行失败，请重试',
-  job_unavailable: '微信任务暂不可用，请稍后重试',
-  job_unsupported: '微信不支持这项操作',
-  login_poll_failed: '查询扫码结果失败，请刷新二维码',
-  invalid_login_qr: '微信二维码加载失败，请刷新',
-  auth_required: '微信授权已失效，请重新扫码',
-  account_identity_mismatch: '微信账号与本地记录不一致，请切换账号后重试',
-  account_database_password_mismatch: '微信资料无法解锁，请重新登录',
-  account_device_mismatch: '登录设备与本地记录不符，请重新扫码',
-  profile_keys_unavailable: '微信资料暂时无法解锁，请重新登录',
-  profile_database_unavailable: '微信资料库打不开，请重启表情随行',
-  profile_changed_during_login: '扫码时微信资料发生了变化，请重新扫码',
-  profile_network_routing_unavailable: '无法读取微信连接信息，请重试',
-  profile_resource_limit: '微信资料过大，无法载入',
-  telegram_network_error: '连接 Telegram 失败，请检查网络。',
-  telegram_rate_limited: 'Telegram 请求过于频繁，请稍后重试。',
-  telegram_token_invalid: 'Telegram Bot Token 无效。',
-  telegram_bot_username_unsupported: 'Telegram 机器人用户名不受支持。',
-  telegram_owner_invalid: 'Telegram 用户数字 ID 无效。',
-  telegram_owner_unavailable: '无法找到 Telegram 目标用户，请先在目标账号启动机器人。',
-  telegram_title_invalid: '表情包名称须为 1 至 64 个字符。',
-  telegram_selection_limit: '每个 Telegram 表情包最多选择 50 张。',
-  telegram_pack_not_found: '找不到 Telegram 表情包。',
-  telegram_pack_no_files: '没有可保存的贴纸。',
-  telegram_zip_path_invalid: '请选择应用临时目录以外的位置。',
-  telegram_sticker_unsupported: '当前不支持此贴纸格式。',
-  telegram_sticker_too_large: '贴纸超过 Telegram 的 512 KB 限制。',
-  telegram_no_static_stickers: '没有可创建为贴纸的图片。',
-  telegram_response_invalid: 'Telegram 返回了无法识别的响应。',
-  telegram_request_failed: 'Telegram 拒绝了请求，请检查表情包信息。',
-  telegram_pack_mismatch: 'Telegram 返回的表情包与本次选择不一致。',
-  native_backend_unavailable: '微信组件未安装，请按项目说明安装后重试',
-  native_store_error: '打不开本机微信资料',
-  native_store_directory: '无法创建或保护微信资料目录',
-  native_store_path: '无法定位微信资料目录',
-  native_store_lock: '打不开微信资料的锁文件',
-  native_registry_create: '无法创建微信账号列表',
-  native_registry_write: '微信账号列表无法写入磁盘',
-  native_registry_access: '微信账号列表无法读写',
-  native_registry_files: '微信资料文件或权限异常，已停止读取',
-  native_store_validation: '微信资料库未通过检查，请保留原文件并反馈',
-  native_store_recovery: '微信资料库上次写入未完成，请保留原文件并反馈',
-  native_store_busy: '微信资料正被占用，请退出其他表情随行再试',
-  native_store_permissions: '微信资料目录权限异常，请检查当前用户的读写权限',
-  native_store_repair: '无法自动修复本机微信资料目录的权限，请截图反馈',
-  native_store_acl: '旧资料有单独设置的权限，未自动修改',
-  native_store_unknown: '旧目录里有无法识别的文件，已保留原样',
-  native_store_unsafe: '资料路径指向其他位置或不是文件夹，已停止读取',
-  native_registry_permissions: '微信账号列表的文件权限异常',
-  native_registry_version: '微信资料版本不兼容，请使用新版表情随行',
-  native_key_invalid: '微信资料密钥文件异常，请保留原资料并反馈',
-  native_core_error: '微信组件初始化失败',
-  native_accounts_error: '无法读取本机微信账号列表',
-  native_account_error: '无法初始化微信账号',
-  native_runtime_error: '无法启动微信组件',
-  work_dir_error: '无法读写应用工作目录',
-  qq_runtime_missing: '找不到 QQ 后台组件，请使用包含运行组件的版本',
-  qq_runtime_error: 'QQ 后台组件启动失败', qq_disconnected: 'QQ 已断开，请重新登录',
-  qq_component_unavailable: '无法准备 QQ 登录组件，请检查网络后重试',
-  qq_favorites_unavailable: '当前 QQ 组件无法读写收藏表情',
-  qq_login_required: '请先登录目标 QQ', qq_login_failed: 'QQ 登录失败，请重新连接',
-  wechat_login_required: '请先登录目标微信',
-  target_account_changed: '目标账号已变化，请确认目标账号后重试。',
-  source_export_not_found: '请先导出来源账号的收藏。',
-  same_transfer_account: '请登录与来源不同的目标账号。',
-  source_invalid: '请选择有效的来源和读取方式。',
-  source_read_failed: '无法读取来源文件。',
-  source_archive_invalid: '无法打开这个 ZIP 文件。',
-  source_write_failed: '无法保存图片到本次导入目录。',
-  source_image_unsupported: '未读到支持的图片格式。',
-  douyin_login_required: '未读取到抖音登录 Cookie。请在应用内的抖音窗口完成登录后重试。',
-  douyin_login_window_missing: '请先打开抖音登录窗口。',
-  douyin_collection_unavailable: '抖音暂未返回收藏表情列表，可改用已导出的文件。',
-  douyin_image_unavailable: '抖音表情原件下载失败。',
-  xhs_adb_not_found: '没有检测到 MuMu。请安装并启动 MuMu，再在模拟器中登录小红书；也可以在手动设置里指定 adb.exe。',
-  xhs_adb_failed: 'adb 命令执行失败，请确认 adb 路径和 MuMu 连接。',
-  xhs_endpoint_invalid: 'MuMu ADB 地址只接受本机 localhost:端口。',
-  xhs_device_required: '请先在设备列表中选择一个 MuMu 设备。',
-  xhs_device_offline: 'MuMu 设备离线或未授权，请启动模拟器并确认 adb 调试。',
-  xhs_app_not_installed: '选中的设备没有安装小红书官方 App。',
-  xhs_app_not_running: '请先把小红书切换到前台，并打开「已添加的表情」面板。',
-  xhs_version_unsupported: '当前小红书版本尚未适配，仍可尝试自动导入。',
-  xhs_orientation_unsupported: '无法读取模拟器方向，仍可尝试自动导入。',
-  xhs_aspect_unsupported: '无法读取模拟器比例，仍可尝试自动导入。',
-  xhs_display_unknown: '无法读取 MuMu 屏幕尺寸，请重新连接设备。',
-  xhs_page_mismatch: '当前页面不符合预期。请确认小红书停在「已添加的表情」面板，然后重试。',
-  xhs_plus_screenshot_invalid: '加号截图校验失败，请确认面板已完全加载。',
-  xhs_album_missing: '相册列表中找不到本批专用相册。',
-  xhs_image_ambiguous: '相册中有多张可选图片，无法确定唯一目标，任务已暂停。',
-  xhs_media_unconfirmed: '图片尚未被系统媒体库确认可见，任务已暂停。',
-  xhs_submission_unconfirmed: '已点击「添加」但无法确认是否成功，任务已暂停；请先在模拟器检查，不要直接重复提交。',
-  xhs_account_required: '无法绑定小红书设备，请重新检测 MuMu。',
-  xhs_automation_unavailable: '无法启动安卓 UI 自动化，请检查 uiautomator2/adb 连接。',
-  xhs_staging_invalid: '小红书导入暂存路径不安全或格式无效。',
-  xhs_staging_exists: '本次导入目录已存在，请重新开始。',
-  xhs_no_importable_files: '没有可导入的图片文件。',
-  xhs_manifest_invalid: '小红书导入清单无效。',
-  target_device_changed: '目标设备已变化，任务已停止。',
-  xhs_window_unavailable: '小红书设备连接暂时不可用，请重试。',
-  qq_add_rejected: 'QQ 拒绝收藏这张图片', qq_add_unconfirmed: '收藏列表尚未确认写入，任务已暂停',
-  qq_list_failed: '读取 QQ 收藏列表失败', qq_timeout: '等待 QQ 响应超时',
-  qq_export_image_unavailable: '下载 QQ 收藏原图失败，可以重新导出重试。',
-  qq_reorder_unavailable: '当前 QQ 组件或收藏列表不支持排序。',
-  qq_reorder_rejected: 'QQ 拒绝更新收藏顺序。',
-  qq_reorder_unconfirmed: 'QQ 尚未确认新顺序，请刷新收藏。',
-  qq_delete_unavailable: '当前 QQ 组件不支持删除收藏。',
-  qq_delete_rejected: 'QQ 拒绝删除这张收藏表情。',
-  favorite_delete_unconfirmed: '尚未确认删除结果，请刷新收藏。',
-  favorites_changed: '收藏顺序已变化，请重新排序。',
-  sticker_revision_mismatch: '收藏顺序已变化，请重新排序。',
-  http_412: '收藏顺序已变化，请重新排序。',
-  task_running: '请等当前任务结束后再退出登录。',
-  cancelled: '任务已停止。',
-  qq_image_unsupported: 'QQ 导入暂不支持该文件格式',
-  http_409: '已有操作正在运行，稍后重试',
-  login_lan_challenge_failed: '请将手机和电脑连接到同一个网络后重试',
-  login_required: '微信已断开，重新扫码后即可继续',
-  image_format_unsupported: '微信不支持该文件格式', image_source_too_large: '原图超过媒体大小限制',
-  batch_file_changed: '文件已变化，请刷新列表后重试',
-  import_history_error: '无法保存导入记录，请检查工作目录后重试',
-  qq_file_error: '无法读取原图或写入临时目录',
-  qq_staging_cleanup_failed: '无法清理 QQ 临时文件，导入已暂停',
-  sticker_input_unsupported: '微信暂不支持该动画格式',
-  sticker_output_size_limit: '生成的表情超过微信 1 MiB 限制',
-  sticker_adjustment_required: '表情的尺寸、帧数或时长超过微信限制',
-  job_wait_timeout: '等待确认超时，重试将查询原任务', registration_unconfirmed: '任务尚未得到微信确认',
+  telegram_desktop_not_found: ['T01', '未找到已登录的 Telegram Desktop。'],
+  telegram_local_data_locked: ['T02', '无法读取 Telegram 本机资料，请确认客户端已登录。'],
+  telegram_cache_index_locked: ['T03', '无法读取 Telegram 缓存索引。请右键点击系统托盘中的 Telegram 图标，选择“退出 Telegram”，再重试按贴纸包读取。'],
+  telegram_pack_index_unavailable: ['T04', '无法读取贴纸包索引或缓存索引。请稍等片刻后重试。'],
+  telegram_installed_packs_empty: ['T05', '默认 Telegram 账户没有已添加的贴纸包，请先在客户端打开并加载贴纸。'],
+  telegram_cache_file_invalid: ['T06', '缓存原图缺失以外的校验失败。'],
+  telegram_source_write_failed: ['T07', '无法保存 Telegram 贴纸文件。'],
+  task_failed: ['E01', '任务意外中断，请把此提示截图反馈。'],
+  file_error: ['E02', '文件读写失败，请检查权限和可用空间'],
+  source_account_unknown: ['E03', '暂时无法识别来源账号，请重新登录后导出。'],
+  login_failed: ['L01', '微信登录未完成，请重新扫码'],
+  login_state_invalid: ['L02', '本机登录记录无法读取，请重启后再试'],
+  invalid_daemon_response: ['E04', '微信组件返回的数据不完整，请重试'],
+  http_400: ['H400', '请求格式有误，请更新后重试'],
+  http_401: ['H401', '微信授权已失效，请重新登录'],
+  http_403: ['H403', '请求被拒绝，请检查账号权限'],
+  http_404: ['H404', '找不到这条记录，请刷新后重试'],
+  http_408: ['H408', '请求超时，请检查网络'],
+  http_413: ['H413', '图片太大，请缩小后再试'],
+  http_429: ['H429', '操作过于频繁，请稍后重试'],
+  http_500: ['H500', '微信组件处理出错，请重试'],
+  http_502: ['H502', '微信服务暂时无法连接，请稍后重试'],
+  http_504: ['H504', '等待微信响应超时，请稍后重试'],
+  job_failed: ['E05', '微信任务执行失败，请重试'],
+  job_unavailable: ['E06', '微信任务暂不可用，请稍后重试'],
+  job_unsupported: ['E07', '微信不支持这项操作'],
+  login_poll_failed: ['L03', '查询扫码结果失败，请刷新二维码'],
+  invalid_login_qr: ['E08', '微信二维码加载失败，请刷新'],
+  auth_required: ['E09', '微信授权已失效，请重新扫码'],
+  account_identity_mismatch: ['E10', '微信账号与本地记录不一致，请切换账号后重试'],
+  account_database_password_mismatch: ['E11', '微信资料无法解锁，请重新登录'],
+  account_device_mismatch: ['E12', '登录设备与本地记录不符，请重新扫码'],
+  profile_keys_unavailable: ['E13', '微信资料暂时无法解锁，请重新登录'],
+  profile_database_unavailable: ['E14', '微信资料库打不开，请重启表情随行'],
+  profile_changed_during_login: ['E15', '扫码时微信资料发生了变化，请重新扫码'],
+  profile_network_routing_unavailable: ['E16', '无法读取微信连接信息，请重试'],
+  profile_resource_limit: ['E17', '微信资料过大，无法载入'],
+  telegram_network_error: ['T08', '连接 Telegram 失败，请检查网络。'],
+  telegram_rate_limited: ['T09', 'Telegram 请求过于频繁，请稍后重试。'],
+  telegram_token_invalid: ['T10', 'Telegram Bot Token 无效。'],
+  telegram_bot_username_unsupported: ['T11', 'Telegram 机器人用户名不受支持。'],
+  telegram_owner_invalid: ['T12', 'Telegram 用户数字 ID 无效。'],
+  telegram_owner_unavailable: ['T13', '无法找到 Telegram 目标用户，请先在目标账号启动机器人。'],
+  telegram_title_invalid: ['T14', '表情包名称须为 1 至 64 个字符。'],
+  telegram_selection_limit: ['T15', '每个 Telegram 表情包最多选择 50 张。'],
+  telegram_pack_not_found: ['T16', '找不到 Telegram 表情包。'],
+  telegram_pack_no_files: ['T17', '没有可保存的贴纸。'],
+  telegram_zip_path_invalid: ['T18', '请选择应用临时目录以外的位置。'],
+  telegram_sticker_unsupported: ['T19', '当前不支持此贴纸格式。'],
+  telegram_sticker_too_large: ['T20', '贴纸超过 Telegram 的 512 KB 限制。'],
+  telegram_no_static_stickers: ['T21', '没有可创建为贴纸的图片。'],
+  telegram_response_invalid: ['T22', 'Telegram 返回了无法识别的响应。'],
+  telegram_request_failed: ['T23', 'Telegram 拒绝了请求，请检查表情包信息。'],
+  telegram_pack_mismatch: ['T24', 'Telegram 返回的表情包与本次选择不一致。'],
+  native_backend_unavailable: ['W01', '微信组件加载失败，请重新解压新版压缩包'],
+  native_store_error: ['W02', '打不开本机微信资料'],
+  native_store_directory: ['W03', '无法创建或保护微信资料目录'],
+  native_store_path: ['W12', '无法定位微信资料目录'],
+  native_store_lock: ['W05', '打不开微信资料的锁文件'],
+  native_registry_create: ['W06', '无法创建微信账号列表'],
+  native_registry_write: ['W07', '微信账号列表无法写入磁盘'],
+  native_registry_access: ['W08', '微信账号列表无法读写'],
+  native_registry_files: ['W09', '微信资料文件或权限异常，已停止读取'],
+  native_store_validation: ['W10', '微信资料库未通过检查，请保留原文件并反馈'],
+  native_store_recovery: ['W11', '微信资料库无法恢复，请保留原文件'],
+  native_store_busy: ['W04', '微信资料被占用，请退出其他表情随行再试'],
+  native_store_permissions: ['W13', '当前用户无法读写微信资料目录'],
+  native_store_repair: ['W14', '无法自动修复微信资料目录权限'],
+  native_store_acl: ['W15', '原目录权限无法自动调整'],
+  native_store_unknown: ['W16', '旧资料无法识别，已保留原文件'],
+  native_store_unsafe: ['W17', '资料路径指向其他位置或不是文件夹，已停止读取'],
+  native_registry_permissions: ['W18', '微信账号列表的文件权限异常'],
+  native_registry_version: ['W19', '微信资料版本不兼容，请使用新版表情随行'],
+  native_key_invalid: ['W20', '微信资料密钥文件异常，请保留原资料并反馈'],
+  native_core_error: ['W21', '微信组件初始化失败'],
+  native_accounts_error: ['W22', '无法读取本机微信账号列表'],
+  native_account_error: ['W23', '无法初始化微信账号'],
+  native_runtime_error: ['W24', '无法启动微信组件'],
+  work_dir_error: ['E18', '无法读写应用工作目录'],
+  qq_runtime_missing: ['Q01', '找不到 QQ 后台组件，请使用包含运行组件的版本'],
+  qq_runtime_error: ['Q02', 'QQ 后台组件启动失败'], qq_disconnected: ['Q03', 'QQ 已断开，请重新登录'],
+  qq_component_unavailable: ['Q04', '无法准备 QQ 登录组件，请检查网络后重试'],
+  qq_favorites_unavailable: ['Q05', '当前 QQ 组件无法读写收藏表情'],
+  qq_login_required: ['Q06', '请先登录目标 QQ'], qq_login_failed: ['Q07', 'QQ 登录失败，请重新连接'],
+  wechat_login_required: ['E19', '请先登录目标微信'],
+  target_account_changed: ['E20', '目标账号已变化，请确认目标账号后重试。'],
+  source_export_not_found: ['E21', '请先导出来源账号的收藏。'],
+  same_transfer_account: ['E22', '请登录与来源不同的目标账号。'],
+  source_invalid: ['E23', '请选择有效的来源和读取方式。'],
+  source_read_failed: ['E24', '无法读取来源文件。'],
+  source_archive_invalid: ['E25', '无法打开这个 ZIP 文件。'],
+  source_write_failed: ['E26', '无法保存图片到本次导入目录。'],
+  source_image_unsupported: ['E27', '未读到支持的图片格式。'],
+  douyin_login_required: ['D01', '未读取到抖音登录 Cookie。请在应用内的抖音窗口完成登录后重试。'],
+  douyin_login_window_missing: ['D02', '请先打开抖音登录窗口。'],
+  douyin_collection_unavailable: ['D03', '抖音暂未返回收藏表情列表，可改用已导出的文件。'],
+  douyin_image_unavailable: ['D04', '抖音表情原件下载失败。'],
+  xhs_adb_not_found: ['X01', '没有检测到 MuMu。请安装并启动 MuMu，再在模拟器中登录小红书；也可以在手动设置里指定 adb.exe。'],
+  xhs_adb_failed: ['X02', 'adb 命令执行失败，请确认 adb 路径和 MuMu 连接。'],
+  xhs_endpoint_invalid: ['X03', 'MuMu ADB 地址只接受本机 localhost:端口。'],
+  xhs_device_required: ['X04', '请先在设备列表中选择一个 MuMu 设备。'],
+  xhs_device_offline: ['X05', 'MuMu 设备离线或未授权，请启动模拟器并确认 adb 调试。'],
+  xhs_app_not_installed: ['X06', '选中的设备没有安装小红书官方 App。'],
+  xhs_app_not_running: ['X07', '请先把小红书切换到前台，并打开「已添加的表情」面板。'],
+  xhs_version_unsupported: ['X08', '当前小红书版本尚未适配，仍可尝试自动导入。'],
+  xhs_orientation_unsupported: ['X09', '无法读取模拟器方向，仍可尝试自动导入。'],
+  xhs_aspect_unsupported: ['X10', '无法读取模拟器比例，仍可尝试自动导入。'],
+  xhs_display_unknown: ['X11', '无法读取 MuMu 屏幕尺寸，请重新连接设备。'],
+  xhs_page_mismatch: ['X12', '当前页面不符合预期。请确认小红书停在「已添加的表情」面板，然后重试。'],
+  xhs_plus_screenshot_invalid: ['X13', '加号截图校验失败，请确认面板已完全加载。'],
+  xhs_album_missing: ['X14', '相册列表中找不到本批专用相册。'],
+  xhs_image_ambiguous: ['X15', '相册中有多张可选图片，无法确定唯一目标，任务已暂停。'],
+  xhs_media_unconfirmed: ['X16', '图片尚未被系统媒体库确认可见，任务已暂停。'],
+  xhs_submission_unconfirmed: ['X17', '已点击「添加」但无法确认是否成功，任务已暂停；请先在模拟器检查，不要直接重复提交。'],
+  xhs_account_required: ['X18', '无法绑定小红书设备，请重新检测 MuMu。'],
+  xhs_automation_unavailable: ['X19', '无法启动安卓 UI 自动化，请检查 uiautomator2/adb 连接。'],
+  xhs_staging_invalid: ['X20', '小红书导入暂存路径不安全或格式无效。'],
+  xhs_staging_exists: ['X21', '本次导入目录已存在，请重新开始。'],
+  xhs_no_importable_files: ['X22', '没有可导入的图片文件。'],
+  xhs_manifest_invalid: ['X23', '小红书导入清单无效。'],
+  target_device_changed: ['E28', '目标设备已变化，任务已停止。'],
+  xhs_window_unavailable: ['X24', '小红书设备连接暂时不可用，请重试。'],
+  qq_add_rejected: ['Q08', 'QQ 拒绝收藏这张图片'], qq_add_unconfirmed: ['Q09', '收藏列表尚未确认写入，任务已暂停'],
+  qq_list_failed: ['Q10', '读取 QQ 收藏列表失败'], qq_timeout: ['Q11', '等待 QQ 响应超时'],
+  qq_export_image_unavailable: ['Q12', '下载 QQ 收藏原图失败，可以重新导出重试。'],
+  qq_reorder_unavailable: ['Q13', '当前 QQ 组件或收藏列表不支持排序。'],
+  qq_reorder_rejected: ['Q14', 'QQ 拒绝更新收藏顺序。'],
+  qq_reorder_unconfirmed: ['Q15', 'QQ 尚未确认新顺序，请刷新收藏。'],
+  qq_delete_unavailable: ['Q16', '当前 QQ 组件不支持删除收藏。'],
+  qq_delete_rejected: ['Q17', 'QQ 拒绝删除这张收藏表情。'],
+  favorite_delete_unconfirmed: ['E29', '尚未确认删除结果，请刷新收藏。'],
+  favorites_changed: ['E30', '收藏顺序已变化，请重新排序。'],
+  sticker_revision_mismatch: ['E31', '收藏顺序已变化，请重新排序。'],
+  http_412: ['H412', '收藏顺序已变化，请重新排序。'],
+  task_running: ['E32', '请等当前任务结束后再退出登录。'],
+  cancelled: ['E33', '任务已停止。'],
+  qq_image_unsupported: ['Q18', 'QQ 导入暂不支持该文件格式'],
+  http_409: ['H409', '已有操作正在运行，稍后重试'],
+  login_lan_challenge_failed: ['L04', '请将手机和电脑连接到同一个网络后重试'],
+  login_required: ['L05', '微信已断开，重新扫码后即可继续'],
+  image_format_unsupported: ['E34', '微信不支持该文件格式'], image_source_too_large: ['E35', '原图超过媒体大小限制'],
+  batch_file_changed: ['E36', '文件已变化，请刷新列表后重试'],
+  import_history_error: ['E37', '无法保存导入记录，请检查工作目录后重试'],
+  qq_file_error: ['Q19', '无法读取原图或写入临时目录'],
+  qq_staging_cleanup_failed: ['Q20', '无法清理 QQ 临时文件，导入已暂停'],
+  sticker_input_unsupported: ['E38', '微信暂不支持该动画格式'],
+  sticker_output_size_limit: ['E39', '生成的表情超过微信 1 MiB 限制'],
+  sticker_adjustment_required: ['E40', '表情的尺寸、帧数或时长超过微信限制'],
+  job_wait_timeout: ['E41', '等待确认超时，重试将查询原任务'], registration_unconfirmed: ['E42', '任务尚未得到微信确认'],
 };
 const wechatStages = {
   account: '检查微信登录', 'login-attempts': '微信扫码登录', uploads: '处理原图上传',
@@ -240,11 +241,11 @@ const wechatStages = {
   jobs: '查询微信任务', media: '读取表情文件',
 };
 const unavailableReasons = {
-  media_queue_full: '微信组件的媒体任务队列已满，稍后重试',
-  profile_io_failed: '微信资料读写失败，请检查资料目录的权限和可用空间',
-  profile_cipher_unavailable: '微信组件无法使用资料加密模块',
-  media_encoder_unavailable: '微信组件缺少所需的媒体编码器',
-  pagination_capacity_exceeded: '微信组件的查询容量已满，稍后重试',
+  media_queue_full: ['M01', '微信组件的媒体任务队列已满，稍后重试'],
+  profile_io_failed: ['M02', '微信资料读写失败，请检查资料目录的权限和可用空间'],
+  profile_cipher_unavailable: ['M03', '微信组件无法使用资料加密模块'],
+  media_encoder_unavailable: ['M04', '微信组件缺少所需的媒体编码器'],
+  pagination_capacity_exceeded: ['M05', '微信组件的查询容量已满，稍后重试'],
 };
 const terminalLoginStates = new Set(['expired', 'failed', 'rejected', 'cancelled', 'needs_login', 'error']);
 const connectionLabels = {
@@ -253,70 +254,74 @@ const connectionLabels = {
   awaiting_scan: '待扫码', awaiting_approval: '待确认', authenticating: '验证中',
 };
 
-function knownError(code) {
-  const key = typeof code === 'string' ? code.split(':').at(-1) : null;
-  return Object.hasOwn(errorMessages, key) ? errorMessages[key] : null;
-}
-
 const version = document.documentElement.dataset.version;
 const loginServices = {
-  heartbeat: ['心跳检查', 'PING'],
-  automatic_authentication: ['恢复登录', 'AUTO'],
-  saved_device_login: ['本机免扫码登录', 'DEVICE'],
-  qr_login: ['生成二维码', 'QR'],
-  login_poll: ['查询扫码结果', 'POLL'],
-  account_authentication: ['扫码后的账号认证', 'AUTH'],
-  native_envelope: ['验证登录响应', 'REPLY'],
-  other: ['登录验证', 'OTHER'],
+  heartbeat: ['A01', '微信连接中断，请重试'],
+  automatic_authentication: ['A02', '恢复微信登录失败，请重新扫码'],
+  saved_device_login: ['A03', '免扫码登录失败，请重新扫码'],
+  qr_login: ['A04', '生成二维码失败，请重试'],
+  login_poll: ['A05', '查询扫码结果失败，请重试'],
+  account_authentication: ['A06', '微信账号认证未通过，请重新扫码'],
+  native_envelope: ['A07', '微信登录响应无效，请重试'],
+  other: ['A00', '微信登录未完成，请重试'],
 };
 const loginSteps = {
-  store: ['原资料目录', 'STORE'], separate: ['新资料目录', 'STORE-NEW'],
-  session: ['检查登录状态', 'SESSION'], start: ['申请二维码', 'START'],
-  refresh: ['刷新二维码', 'REFRESH'], qr: ['读取二维码', 'QR-READ'],
-  load: ['读取登录进度', 'LOAD'], save: ['保存登录进度', 'SAVE'],
+  store: 'R01', separate: 'R02', session: 'R03', start: 'R04',
+  refresh: 'R05', qr: 'R06', load: 'R07', save: 'R08',
+};
+const loginOutcomes = {
+  expired: 'C01', rejected: 'C02', cancelled: 'C03', needs_login: 'C04', failed: 'C05',
+};
+const systemHints = {
+  os_2: ['F', '找不到文件'], os_3: ['D', '找不到目录'], os_5: ['P', '没有读写权限'],
+  os_32: ['B', '文件被占用'], os_33: ['K', '文件已锁定'], os_112: ['S', '磁盘空间不足'],
+  os_183: ['E', '已有同名文件'], os_267: ['I', '目录无效'], os_19: ['R', '磁盘写保护'],
+  os_206: ['L', '路径过长'], os_225: ['V', '安全软件拦截'], os_126: ['M', '缺少组件'],
+  os_193: ['A', '组件格式不兼容'], os_1314: ['U', '当前用户权限不足'], os_1336: ['C', '目录权限设置无效'],
+  sqlite_5: ['DB', '资料库正忙'], sqlite_6: ['DK', '资料库已锁定'], sqlite_8: ['DR', '资料库只读'],
+  sqlite_10: ['DI', '磁盘读写异常'], sqlite_11: ['DC', '资料库已损坏'],
+  sqlite_13: ['DS', '磁盘空间不足'], sqlite_14: ['DO', '无法打开资料库'], sqlite_26: ['DF', '资料库格式异常'],
 };
 
-function loginProblem(platform, status) {
-  const {code, service, serviceCode, step, state} = status;
-  const prefix = platform === 'qq' ? 'QQ' : 'WX';
-  if (platform === 'wechat' && Number.isInteger(serviceCode)) {
-    const [name, tag] = Object.hasOwn(loginServices, service) ? loginServices[service] : loginServices.other;
-    return `微信${name}未通过，请重新扫码。\nv${version} · WX-${tag} · 返回码 ${serviceCode}`;
+function diagnostic(code) {
+  const [key, stage, reason] = typeof code === 'string' ? code.split(':') : [];
+  let [tag, text] = Object.hasOwn(errorMessages, key) ? errorMessages[key] : ['U00', '操作未完成，请重试'];
+  if (/^http_\d{3}$/.test(key) && stage) {
+    const action = Object.hasOwn(wechatStages, stage) ? wechatStages[stage] : '微信请求';
+    if (Object.hasOwn(unavailableReasons, reason)) return unavailableReasons[reason];
+    if (Object.hasOwn(errorMessages, reason)) return errorMessages[reason];
+    return [tag, tag === 'U00' ? action + '失败，请重试' : text];
   }
-  const detail = code ? describe(code) : loginMessages[state] || '连接中断，请重试。';
-  const [action, tag] = Object.hasOwn(loginSteps, step) ? loginSteps[step]
-    : Object.hasOwn(loginServices, service) ? loginServices[service] : ['', 'LOGIN'];
-  const reason = code ? '' : `〔${state}〕`;
-  return `${action ? action + ' · ' : ''}${detail}${reason}\nv${version} · ${prefix}-${tag}`;
+  const hint = /^sqlite_\d+$/.test(stage) ? 'sqlite_' + (Number(stage.slice(7)) & 255) : stage;
+  if (Object.hasOwn(systemHints, hint)) {
+    const [suffix, detail] = systemHints[hint];
+    return [tag + suffix, text + '，' + detail];
+  }
+  return [tag, text];
+}
+
+function loginProblem(platform, status) {
+  const {code, service, step, state} = status;
+  let [tag, text] = diagnostic(code);
+  if (platform === 'wechat' && Object.hasOwn(loginServices, service)) {
+    [tag, text] = loginServices[service];
+  } else if (tag.startsWith('W')) {
+    // N identifies the separate store, using the same numbers as the original.
+    if (step === 'separate') tag = 'N' + tag.slice(1);
+  } else {
+    if (!code && Object.hasOwn(loginOutcomes, state)) {
+      tag = loginOutcomes[state];
+      text = loginMessages[state];
+    }
+    if (Object.hasOwn(loginSteps, step)) tag = loginSteps[step] + (tag === 'U00' ? '' : '-' + tag);
+    else if (tag === 'U00') tag = platform === 'qq' ? 'Q00' : 'R00';
+  }
+  return `${text}\nv${version} · ${tag}`;
 }
 
 function describe(code) {
-  // Keep paths, URLs, raw bridge exceptions and credentials out of reports.
-  const safe = typeof code === 'string' && /^[a-z][a-z0-9_-]{0,63}(:[a-zA-Z0-9_-]{1,100}){0,2}$/.test(code);
-  if (!safe) return '这一步没有完成，请重试。〔unknown〕';
-  const [key, stage, reason] = code.split(':');
-  let text = knownError(key) || knownError(code);
-  if (key.startsWith('http_') && stage) {
-    const action = Object.hasOwn(wechatStages, stage) ? wechatStages[stage] : '微信请求';
-    const detail = Object.hasOwn(unavailableReasons, reason) ? unavailableReasons[reason] :
-      knownError(reason) || text || '请稍后重试';
-    text = action + '失败。' + detail;
-  } else if (stage?.startsWith('os_') || stage?.startsWith('sqlite_')) {
-    const hints = {
-      os_2: '找不到所需文件', os_3: '找不到资料目录', os_5: '没有读写权限',
-      os_32: '文件正在使用中', os_33: '文件已被锁定', os_112: '磁盘空间不足',
-      os_183: '目录位置已有同名文件', os_267: '目录路径无效',
-      os_19: '磁盘写保护', os_206: '路径过长', os_225: '文件被安全软件拦截',
-      os_126: '缺少运行组件', os_193: '运行组件格式不兼容',
-      os_1314: '当前用户权限不足', os_1336: '目录权限设置无效',
-      sqlite_6: '资料库已锁定', sqlite_10: '磁盘读写异常',
-      sqlite_5: '资料库正忙', sqlite_8: '资料库只读', sqlite_11: '资料库已损坏',
-      sqlite_13: '磁盘空间不足', sqlite_14: '无法打开资料库', sqlite_26: '资料库格式异常',
-    };
-    const hint = hints[stage] || (/^sqlite_\d+$/.test(stage) && hints['sqlite_' + (Number(stage.slice(7)) & 255)]);
-    if (hint) text = `${text || '操作失败'} · ${hint}`;
-  }
-  return `${text || '这一步没有完成，请重试。'}〔${code}〕`;
+  const [tag, text] = diagnostic(code);
+  return `${text}〔${tag}〕`;
 }
 
 function setText(id, text) {
@@ -423,7 +428,7 @@ function renderSourceActions() {
 
 function updateConnection(platform, status) {
   const previous = sessions[platform];
-  sessions[platform] = { state: status.state, code: status.code, account: status.account, service: status.service, serviceCode: status.serviceCode, step: status.step };
+  sessions[platform] = { state: status.state, code: status.code, account: status.account, service: status.service, step: status.step };
   renderTargetConnection();
   renderSourceActions();
   if (!el('workspace').hidden && (isAccountTransfer() || isExternal()) && platform === target) updateControls();
@@ -1119,7 +1124,7 @@ function showErrors(items) {
   const list = el('error-list');
   list.replaceChildren();
   const first = items[0]?.error;
-  if (first && !el('message').textContent.includes(`〔${first}〕`)) {
+  if (first && !el('message').textContent.includes(describe(first))) {
     const summary = el('message').textContent;
     const failure = describe(first);
     message(`${summary.split('\n').at(-1)} · ${failure}`, true);

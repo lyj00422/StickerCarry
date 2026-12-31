@@ -1504,9 +1504,11 @@ def launch(args):
     except StickerApiError as error:
         if str(error) != "registration_busy":
             raise
-        return _setup_error("程序已在运行，请切换到已打开的窗口。", "desktop_busy")
+        return _setup_error("程序已在运行，请切换到已打开的窗口。", "S20")
     except OSError as error:
-        return _setup_error("无法读写工作目录，请检查权限和剩余空间。", _io_code(error))
+        codes = {5: "S21", 32: "S22", 112: "S23", 206: "S24"}
+        code = codes.get(getattr(error, "winerror", None), "S25")
+        return _setup_error("无法读写工作目录，请检查权限和剩余空间。", code)
     finally:
         api._qq_bridge.close()
     return 0

@@ -329,7 +329,8 @@ def make_client(args, *, separate=False):
             except FileNotFoundError:
                 break
             except OSError as error:
-                raise StickerApiError(f"native_store_error:os_{error.winerror}") from None
+                code = getattr(error, "winerror", None)
+                raise StickerApiError(f"native_store_error:os_{code}" if code else "native_store_error") from None
             if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT or not attrs & stat.FILE_ATTRIBUTE_DIRECTORY:
                 raise StickerApiError("native_store_unsafe")
     return EmbeddedStickerApi(args.account, default_dir, wait)

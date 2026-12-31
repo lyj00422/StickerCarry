@@ -47,9 +47,9 @@ def _install_webview2(installer):
         set_dll_directory(str(installer.parent))
 
 
-def _setup_error(message, code="webview2"):
+def _setup_error(message, code):
     ctypes.windll.user32.MessageBoxW(
-        None, f"{message}\n\nv{__version__} · START · {code}", "StickerCarry", 0x10
+        None, f"{message}\n\nv{__version__} · {code}", "StickerCarry", 0x10
     )
     return 1
 
@@ -60,13 +60,11 @@ def ensure_webview2():
     bundle = getattr(sys, "_MEIPASS", None)
     installer = Path(bundle) / WEBVIEW2_INSTALLER if bundle else None
     if not installer or not installer.is_file():
-        _setup_error("缺少 WebView2 安装组件，请重新解压完整的 Windows 包。", "webview2_missing")
+        _setup_error("缺少 WebView2 安装组件，请重新解压完整的 Windows 包。", "S10")
         return False
     result = _install_webview2(installer)
     if webview2_installed():
         return True
-    _setup_error(
-        "未能完成 Microsoft Edge WebView2 安装。请检查网络或系统安装策略，再重新打开应用。"
-        f"\n\n安装结果：{result}"
-    )
+    code = {"setup_timeout": "S11", "os_5": "S12", "0x80004005": "S13", "0x00000000": "S14"}
+    _setup_error("WebView2 安装未完成，请检查网络和安装权限。", code.get(result, "S15"))
     return False
