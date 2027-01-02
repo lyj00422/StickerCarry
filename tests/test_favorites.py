@@ -212,6 +212,49 @@ class FavoriteTests(unittest.TestCase):
                     )
             self.assertFalse(output.exists())
 
+    def test_local_qq_source_lists_accounts_on_demand_and_copies_only_selected_account(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            args = build_parser().parse_args([
+                "desktop", "--work-dir", str(root / "work"),
+                "--exports", str(root / "exports"),
+            ])
+            desktop = Desktop(args)
+            self.addCleanup(desktop._qq_bridge.close)
+            accounts = [
+                {"qq": "12345", "count": 2, "path": "private-one"},
+                {"qq": "67890", "count": 1, "path": "private-two"},
+            ]
+            with patch("stickercarry.desktop.qq_source.list_accounts", return_value=accounts):
+                listed = desktop.qq_local_accounts()
+            self.assertEqual(listed, {"ok": True, "accounts": [
+                {"qq": "12345", "count": 2}, {"qq": "67890", "count": 1},
+            ]})
+
+            def extract(account, output, **_options):
+                output = Path(output)
+                output.mkdir(parents=True)
+                image = output / "local.png"
+                Image.new("RGB", (12, 12), "red" if account == "12345" else "blue").save(image)
+                return {"copied": 1, "reused": 0, "skipped": 0, "failed": [],
+                        "paths": [str(image)], "total": 1, "cancelled": False}
+
+            with patch("stickercarry.desktop.qq_source.extract_files", side_effect=extract):
+                with desktop._export_session():
+                    self.assertTrue(desktop.read_local_qq("12345")["ok"])
+                    desktop._worker.join(timeout=5)
+                    result = desktop.task()["result"]
+                    self.assertEqual(result["source_kind"], "local_cache")
+                    self.assertEqual(result["account"], "本机缓存 · 12345")
+                    self.assertTrue(Path(result["folder"]).is_relative_to(desktop._export_root))
+                    self.assertEqual(Path(result["folder"]).parts[-2:], ("本机缓存", "12345"))
+                    self.assertEqual(desktop._export_accounts[Path(result["folder"])], "本机缓存 · 12345")
+                    library = desktop.library("wechat")
+                    folder = next(item for item in library["folders"] if item["path"] == result["folder"])
+                    self.assertEqual(folder["name"], "12345")
+                    self.assertNotIn("account", folder)
+                    self.assertEqual([item["name"] for item in library["items"]], ["local.png"])
+
     def test_qq_export_retries_only_missing_images(self):
         bridge = Mock()
         bridge.request.return_value = {

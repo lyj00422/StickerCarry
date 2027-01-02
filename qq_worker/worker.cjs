@@ -8,8 +8,13 @@ let child;
 let launch;
 let number = 0;
 let loginStatus = { state: 'idle' };
+let loginStarted = false;
 const pending = new Map();
 const failure = code => Object.assign(new Error(code), { code });
+const sessionDeadlines = {
+  activate: { timeout: 25_000, code: 'qq_session_activation_timeout' },
+  ready: { timeout: 35_000, code: 'qq_service_ready_timeout' },
+};
 
 async function startHost() {
   const root = process.env.QQWX_QQ_STATE_DIR;
@@ -20,15 +25,32 @@ async function startHost() {
   process.env.NAPUKETTO_SANDBOX_ROOT = dataRoot;
   const { resolveQqFiles, ensureQqFiles, launchSelfHost } = await import('./napuketto/loader/index.mjs');
   let qq;
+  const onStage = detail => { loginStatus = { state: 'preparing', detail }; };
   try {
     const local = await resolveQqFiles({ dataRoot, autoDownload: false });
     const build = Number(local.version.split('-').at(-1));
     if (local.source === 'cached' || build >= 51802) qq = local;
   } catch {
-    // A clean Windows machine can obtain the runtime directly from Tencent.
+    // Try cached/downloaded sources if the installed client is incomplete.
   }
-  qq ??= await ensureQqFiles({ dataRoot });
-  loginStatus = { state: 'starting' };
+  if (!qq) {
+    try {
+      qq = await ensureQqFiles({ dataRoot, onStage });
+    } catch (error) {
+      const message = String(error?.message || '');
+      const code = /HTTP 403/i.test(message) ? 'qq_download_http_403'
+        : /HTTP 404/i.test(message) ? 'qq_download_http_404'
+        : /sha256|校验失败/i.test(message) ? 'qq_component_hash_failed'
+          : /7z|解包|提取/i.test(message) ? 'qq_component_unpack_failed'
+            : /ECONN|network|socket|timeout|下载/i.test(message) ? 'qq_download_network'
+              : 'qq_component_unavailable';
+      throw failure(code);
+    }
+  }
+  loginStatus = {
+    state: 'starting',
+    detail: `QQ 组件已就绪：${qq.version} · ${qq.source === 'local' ? '本机安装' : '本机缓存'}`,
+  };
   const host = await launchSelfHost({
     qq,
     kernelEntry: join(__dirname, 'napuketto', 'kernel', 'index.mjs'),
@@ -41,17 +63,21 @@ async function startHost() {
     extraEnv: { NAPUKETTO_DATA_ROOT: dataRoot },
     stdio: ['pipe', 'pipe', 'ignore'],
   });
-  child = host.child;
-  child.stdin.on('error', () => {});
-  child.once('close', () => {
+  const running = host.child;
+  child = running;
+  let sessionTimer;
+  let sessionTimedOut = false;
+  running.stdin.on('error', () => {});
+  running.once('close', () => {
+    clearTimeout(sessionTimer);
     child = undefined;
     if (loginStatus.state !== 'error') {
-      loginStatus = { state: 'error', code: 'qq_disconnected' };
+      loginStatus = { state: 'error', code: 'qq_host_interrupted' };
     }
     for (const { reject } of pending.values()) reject(failure('qq_disconnected'));
     pending.clear();
   });
-  createInterface({ input: child.stdout }).on('line', line => {
+  createInterface({ input: running.stdout }).on('line', line => {
     if (!line.startsWith('QQWX ')) return;
     let message;
     try {
@@ -60,7 +86,20 @@ async function startHost() {
       return;
     }
     if (message.status) {
-      loginStatus = message.status;
+      if (sessionTimedOut) return;
+      const next = message.status;
+      if (next.state !== loginStatus.state || next.step !== loginStatus.step) {
+        clearTimeout(sessionTimer);
+        const deadline = next.state === 'authenticating' && sessionDeadlines[next.step];
+        if (deadline) {
+          sessionTimer = setTimeout(() => {
+            sessionTimedOut = true;
+            loginStatus = { state: 'error', code: deadline.code, step: next.step, scanned: true };
+            running.kill();
+          }, deadline.timeout);
+        }
+      }
+      loginStatus = next;
       return;
     }
     const request = pending.get(message.id);
@@ -84,13 +123,20 @@ function stopHost(running) {
 
 async function login({ start, knownQr, statusOnly }) {
   if (statusOnly) {
-    const { state, code, account } = loginStatus;
-    return { state, code, account };
+    if (loginStarted && loginStatus.state === 'idle') {
+      loginStatus = { state: 'error', code: 'qq_worker_interrupted' };
+    }
+    const { state, code, account, step } = loginStatus;
+    return { state, code, account, step };
   }
+  if (start) loginStarted = true;
   if (start && child && loginStatus.state === 'error') await stopHost(child);
   if (start && !child && !launch) {
-    launch = startHost().catch(() => {
-      loginStatus = { state: 'error', code: 'qq_component_unavailable' };
+    launch = startHost().catch(error => {
+      loginStatus = {
+        state: 'error',
+        code: typeof error?.code === 'string' ? error.code : 'qq_component_unavailable',
+      };
     }).finally(() => {
       launch = undefined;
     });

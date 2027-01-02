@@ -46,6 +46,7 @@ _ACTIVE_LOGIN = {
 _EXPORT_PLATFORMS = {"qq": "QQ", "wechat": "微信"}
 _COLLECTION_FOLDERS = {"telegram": "Telegram", "douyin": "抖音"}
 _LOCAL_STAGING = "本地素材"
+_QQ_LOCAL_EXPORTS = "本机缓存"
 _SEPARATE_STORE_ERRORS = {
     "native_store_acl", "native_store_permissions", "native_store_unknown",
     "native_store_unsafe", "native_registry_permissions", "native_store_validation",
@@ -224,7 +225,9 @@ class Desktop:
         try:
             operation = client._request("GET", f"/login-attempts/{attempt}")
         except StickerApiError as error:
-            if str(error).split(":", 1)[0] == "http_404":
+            code = str(error)
+            if (code.split(":", 1)[0] == "http_404"
+                    or code == "http_410:login-attempts:operation_expired"):
                 return {"state": "expired"}
             raise
         result = operation.get("result") or {}
@@ -1009,6 +1012,7 @@ class Desktop:
             result = wechat_source.export_saved(
                 client,
                 path,
+                refresh=True,
                 should_stop=self._stop.is_set,
                 on_progress=self._progress,
             )
@@ -1033,6 +1037,7 @@ class Desktop:
                 sections[root] = {"path": str(root), "name": "导出", "depth": 0, "count": 0}
                 for platform, name in _EXPORT_PLATFORMS.items():
                     parent = root / name
+                    local_cache = parent / _QQ_LOCAL_EXPORTS
                     for folder, account in export_accounts.items():
                         if folder.parent == parent and folder.is_dir():
                             sections.setdefault(parent, {"path": str(parent), "name": name, "depth": 1, "count": 0})
@@ -1042,6 +1047,15 @@ class Desktop:
                                 "account": account,
                             }
                             scan_folders.append((folder, (root, parent, folder)))
+                        elif platform == "qq" and folder.parent == local_cache and folder.is_dir():
+                            sections.setdefault(parent, {"path": str(parent), "name": name, "depth": 1, "count": 0})
+                            sections.setdefault(local_cache, {
+                                "path": str(local_cache), "name": _QQ_LOCAL_EXPORTS, "depth": 2, "count": 0,
+                            })
+                            sections[folder] = {
+                                "path": str(folder), "name": folder.name, "depth": 3, "count": 0,
+                            }
+                            scan_folders.append((folder, (root, parent, local_cache, folder)))
                 for source, name in _COLLECTION_FOLDERS.items():
                     folder = root / name
                     if not folder.is_dir() or folder.resolve() != folder:
@@ -1309,6 +1323,39 @@ class Desktop:
             if "total" in _item:
                 self._status["total"] = _item["total"]
 
+    def qq_local_accounts(self):
+        """List local QQ cache accounts only when the user requests this source."""
+        accounts = qq_source.list_accounts()
+        return {
+            "ok": True,
+            "accounts": [
+                {"qq": item["qq"], "count": item["count"]}
+                for item in accounts
+            ],
+        }
+
+    def read_local_qq(self, account):
+        if not isinstance(account, str) or not account.isascii() or not account.isdecimal():
+            return {"ok": False, "error": "source_invalid"}
+
+        def run():
+            path = self._export_path("qq", Path(_QQ_LOCAL_EXPORTS) / account)
+            try:
+                result = qq_source.extract_files(
+                    account, path, should_stop=self._stop.is_set,
+                    on_progress=lambda current, total, _source, _target: self._progress(
+                        current, current, {"total": total}
+                    ),
+                )
+            except (OSError, ValueError) as error:
+                raise StickerApiError("qq_local_unavailable") from error
+            if not result["paths"] and not result["cancelled"]:
+                raise StickerApiError("qq_local_no_images")
+            exported = self._export_result(result, path, f"本机缓存 · {account}", "paths")
+            return {**exported, "source_kind": "local_cache"}
+
+        return self._start("local_qq", 0, run)
+
     def export_qq(self):
         """按当前在线 QQ 账号导出到账号子目录。"""
 
@@ -1331,7 +1378,7 @@ class Desktop:
 
         同平台迁移时先导出来源账号，再切换到目标账号。两个账号均使用
         后端返回的账号 ID。ids 为 None 时导入来源账号目录下的全部条目。
-        外部来源可只传目标账号，以防止写入其他登录账号。
+        跨平台迁移可只传目标账号，以防止写入其他登录账号。
         """
         if target not in _EXPORT_PLATFORMS:
             return {"ok": False, "error": "invalid_target"}

@@ -37,6 +37,8 @@ export interface CoreLoginOptions {
     qrFallback?: boolean | undefined;
     /** 跳过快速登录，直接扫码。默认关闭。 */
     qrOnly?: boolean | undefined;
+    /** 等待扫码的时间，从收到二维码起算。缺省使用现有登录超时。 */
+    qrScanTimeoutMs?: number | undefined;
     /** 默认写入账号目录的 `cache/qr/qrcode.png`，登录结束删除。显式路径由调用方清理。 */
     qrCodePath?: string | undefined;
     /** 接收扫码流程的二维码数据和状态变化。 */

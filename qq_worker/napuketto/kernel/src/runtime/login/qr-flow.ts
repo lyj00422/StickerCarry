@@ -7,7 +7,7 @@ import { chmodSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import type pino from "pino";
 import { kernelError } from "../../infra/index.js";
-import type { LoginState, QrCodeData, QrLoginSession, SelfInfo } from "./login.js";
+import { QR_LOGIN_TIMEOUT_MESSAGE, type LoginState, type QrCodeData, type QrLoginSession, type SelfInfo } from "./login.js";
 
 /**
  * 登录进度（IPC 子进程模式经 onLoginProgress 转发；koishi 插件展示二维码/状态用）。
@@ -31,7 +31,7 @@ export type LoginProgress =
           message?: string | undefined;
       }
     | { state: "logged_in"; qr?: undefined; selfInfo: SelfInfo; message?: string | undefined }
-    | { state: "failed"; qr?: undefined; selfInfo?: undefined; message: string };
+    | { state: "failed"; qr?: undefined; selfInfo?: undefined; message: string; timedOut: boolean };
 
 /** QR 进度转发上下文：日志实例 + 可选进度回调。 */
 export interface QrProgressContext {
@@ -133,7 +133,7 @@ export function qrProgressEvent(
         case "logged_in":
             return selfInfo === null ? null : { state, selfInfo };
         case "failed":
-            return { state, message: reason ?? "" };
+            return { state, message: reason ?? "", timedOut: reason === QR_LOGIN_TIMEOUT_MESSAGE };
     }
 }
 

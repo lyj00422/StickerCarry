@@ -175,6 +175,147 @@ class DesktopUiTests(unittest.TestCase):
         self.assertEqual(page.evaluate("mock.calls.at(-1)"), [True, None, False, True])
         self.assertEqual(self.errors, [])
 
+    def test_wechat_queries_report_distinct_500_codes_and_retry_can_recover(self):
+        self.enter("#wechat")
+        page = self.page
+        page.evaluate("""() => {
+            mock.sessions.wechat = {state: 'idle'};
+            pywebview.api.login = async () => mock.loginResult;
+            mock.loginResult = {state: 'error', step: 'session', code: 'http_500:account:operation_failed'};
+        }""")
+        expect(page.locator("#target-session")).to_have_attribute("data-state", "idle")
+        page.locator("#target-connect").click()
+        status = page.locator("#login-status")
+        expect(status).to_contain_text("R03-H500-A")
+        expect(page.locator("#qq-login-hint")).to_be_hidden()
+        page.evaluate("mock.loginResult.code = 'http_500:login-attempts:operation_failed'")
+        page.locator("#retry").click()
+        expect(status).to_contain_text("R03-H500-L")
+        page.evaluate("mock.loginResult = mock.sessions.wechat = {state: 'succeeded', account: 'wechat-target'}")
+        page.locator("#retry").click()
+        expect(page.locator("#workspace")).to_be_visible()
+        expect(page.locator("#target-session")).to_contain_text("wechat-target")
+
+    def test_qq_interrupted_login_reports_immediately_and_retries(self):
+        self.enter("#wechat")
+        page = self.page
+        page.evaluate("""() => {
+            mock.startCount = 0;
+            pywebview.api.login_qq = async start => {
+                if (!start) return {state: 'idle'};
+                return {state: 'awaiting_scan', qr: String(++mock.startCount), image: 'data:image/png;base64,AA'};
+            };
+        }""")
+        page.locator("#export").click()
+        expect(page.locator(".qr-frame")).to_be_visible()
+        hint = page.locator("#qq-login-hint")
+        expect(hint).to_be_visible()
+        expect(page.locator("#login-status")).to_contain_text("Q03-WORKER", timeout=3500)
+        expect(page.locator(".qr-frame")).to_be_hidden()
+        expect(hint).to_be_hidden()
+        page.locator("#retry").click()
+        expect(page.locator(".qr-frame")).to_be_visible()
+        self.assertEqual(page.evaluate("mock.startCount"), 2)
+        self.assertEqual(page.evaluate("mock.calls"), [])
+        self.assertEqual(self.errors, [])
+
+    def test_qq_same_account_hint_is_visible_before_scanning_and_can_be_dismissed(self):
+        self.enter("#wechat")
+        page = self.page
+        page.evaluate("""() => {
+            const qr = {state: 'awaiting_scan', qr: 'fixture', image: 'data:image/png;base64,AA'};
+            pywebview.api.login_qq = async start => start ? qr : mock.loginResult;
+            mock.loginResult = qr;
+        }""")
+        hint = page.locator('#qq-login-hint')
+        status = page.locator('#login-status')
+        page.locator('#export').click()
+        expect(page.locator('.qr-frame')).to_be_visible()
+        expect(hint).to_be_visible()
+        expect(hint).to_contain_text('选择「退出」')
+        page.evaluate("mock.loginResult = {state: 'error', code: 'qq_scan_timeout', scanned: false}")
+        expect(status).to_contain_text('Q07-SCAN')
+        expect(hint).to_be_visible()
+        expect(page.locator('.qr-frame')).to_be_hidden()
+
+        page.locator('#retry').click()
+        expect(page.locator('.qr-frame')).to_be_visible()
+        page.evaluate("mock.loginResult = {state: 'awaiting_approval', qr: 'fixture'}")
+        expect(status).to_have_text('请在手机上确认登录')
+        expect(hint).to_be_hidden()
+        page.evaluate("mock.loginResult = {state: 'error', code: 'qq_login_failed', scanned: true}")
+        expect(status).to_contain_text('Q07-FAIL')
+        expect(hint).to_be_visible()
+        expect(page.locator('#retry')).to_be_visible()
+        page.locator('#retry').click()
+        expect(hint).to_be_visible()
+        page.get_by_role('button', name='关闭 QQ 扫码提示').click()
+        expect(hint).to_be_hidden()
+        page.evaluate("mock.loginResult = {state: 'error', code: 'qq_scan_timeout', scanned: false}")
+        expect(status).to_contain_text('Q07-SCAN')
+        expect(hint).to_be_hidden()
+        page.locator('#retry').click()
+        expect(page.locator('.qr-frame')).to_be_visible()
+        expect(hint).to_be_hidden()
+
+    def test_qq_automatically_reports_missing_scan_response_and_recovers(self):
+        self.enter('#wechat')
+        page = self.page
+        page.evaluate("""() => {
+            mock.now = Date.now();
+            Date.now = () => mock.now;
+            mock.loginResult = {state: 'preparing'};
+            mock.polls = 0;
+            pywebview.api.login_qq = async () => {
+                document.body.dataset.loginPoll = String(++mock.polls);
+                return mock.loginResult;
+            };
+        }""")
+        page.locator('#export').click()
+        status = page.locator('#login-status')
+        hint = page.locator('#qq-login-hint')
+        expect(status).to_contain_text('正在准备 QQ')
+        expect(hint).to_be_hidden()
+        page.evaluate("mock.now += 20000; mock.loginResult = {state: 'awaiting_scan', qr: 'first', image: 'data:image/png;base64,AA'}")
+        expect(page.locator('.qr-frame')).to_be_visible()
+        expect(status).to_have_text('请使用手机QQ扫码')
+        expect(hint).to_be_visible()
+
+        next_poll = page.evaluate('() => { mock.now += 9900; return String(mock.polls + 1); }')
+        expect(page.locator('body')).to_have_attribute('data-login-poll', next_poll)
+        expect(status).to_have_text('请使用手机QQ扫码')
+        page.evaluate('mock.now += 100')
+        expect(status).to_contain_text('Q07-NO-SCAN')
+        expect(hint).to_be_visible()
+        expect(page.locator('.qr-frame')).to_be_visible()
+        expect(page.get_by_role('button', name='刷新二维码')).to_be_visible()
+
+        page.locator('#retry').click()
+        expect(status).to_have_text('请使用手机QQ扫码')
+        expect(hint).to_be_visible()
+        page.evaluate('mock.now += 10000')
+        expect(status).to_contain_text('Q07-NO-SCAN')
+        page.evaluate("mock.loginResult = {state: 'awaiting_approval', qr: 'first'}")
+        expect(status).to_have_text('请在手机上确认登录')
+        expect(hint).to_be_hidden()
+        self.assertEqual(self.errors, [])
+
+    def test_qq_reports_post_scan_stages_and_offers_retry_on_timeout(self):
+        self.enter('#wechat')
+        page = self.page
+        page.evaluate("""() => {
+            mock.loginResult = {state: 'authenticating', step: 'activate'};
+            pywebview.api.login_qq = async () => mock.loginResult;
+        }""")
+        page.locator('#export').click()
+        status = page.locator('#login-status')
+        expect(status).to_have_text('手机已确认，正在启动 QQ 会话…')
+        page.evaluate("mock.loginResult.step = 'ready'")
+        expect(status).to_have_text('QQ 会话已启动，正在准备收藏服务…')
+        page.evaluate("mock.loginResult = {state: 'error', code: 'qq_service_ready_timeout', step: 'ready'}")
+        expect(status).to_contain_text('Q07-READY-TIMEOUT')
+        expect(page.get_by_role('button', name='重试', exact=True)).to_be_visible()
+
     def test_qq_refresh_hides_old_code_until_new_code_arrives(self):
         self.enter("#to-qq")
         page = self.page
@@ -192,6 +333,7 @@ class DesktopUiTests(unittest.TestCase):
         }""")
         page.locator('#target-connect').click()
         expect(page.locator(".qr-frame")).to_be_visible()
+        expect(page.locator("#qq-login-hint")).to_be_visible()
         page.get_by_role("button", name="刷新二维码").click(timeout=3000)
         expect(page.locator(".qr-frame")).to_be_hidden()
         expect(page.locator("#qr")).not_to_have_attribute("src", "data:image/png;base64,AA")
@@ -222,10 +364,13 @@ class DesktopUiTests(unittest.TestCase):
         page.get_by_role("button", name="待导入", exact=True).click()
         for name in ("表情 01.png", "表情 02.png"):
             page.get_by_role("button", name=name, exact=True).click()
+        page.evaluate("mock.sessions.qq = { state: 'succeeded', account: '67890' }")
+        page.once("dialog", lambda dialog: dialog.accept())
         page.locator("#register").click()
         expect(page.locator("#message")).to_contain_text("已确认 1 / 2 张")
         expect(page.get_by_role("button", name="表情 01.png", exact=True)).to_have_count(0)
         expect(page.get_by_role("button", name="表情 02.png", pressed=True)).to_be_visible()
+        page.once("dialog", lambda dialog: dialog.accept())
         page.locator("#register").click()
         expect(page.locator("#message")).to_contain_text("已确认 1 / 1 张")
         self.assertEqual(page.evaluate("mock.calls"), [
@@ -252,9 +397,8 @@ class DesktopUiTests(unittest.TestCase):
         page.get_by_role("button", name="清空选择").click()
         page.locator("#select-folder").click()
         expect(page.locator("#selection")).to_have_text("已选 10 张")
-        page.locator("#register").click()
-        expect(page.locator("#message")).to_contain_text("请先登录目标微信")
-        page.evaluate("mock.sessions.wechat = { state: 'succeeded' }")
+        page.evaluate("mock.sessions.wechat = { state: 'succeeded', account: 'wxid_test' }")
+        page.once("dialog", lambda dialog: dialog.accept())
         page.locator("#register").click()
         expect(page.locator("#message")).to_contain_text("媒体任务队列已满")
         expect(page.locator("#message")).to_contain_text("M01")
@@ -454,6 +598,123 @@ class DesktopUiTests(unittest.TestCase):
         expect(page.locator('#target-connect')).to_be_focused()
         self.assertEqual(self.errors, [])
 
+    def test_cross_platform_transfer_exports_only_after_click_and_resumes_import(self):
+        page = self.page
+        for route, source, destination, batch in (
+            ("#wechat", "qq", "wechat", False), ("#to-qq", "wechat", "qq", True),
+        ):
+            with self.subTest(route=route):
+                page.reload()
+                page.evaluate("""source => {
+                    const bridge = pywebview.api;
+                    mock.calls = [];
+                    mock.sessions = {qq: {state: 'idle'}, wechat: {state: 'idle'}};
+                    let exported = false;
+                    let imported = false;
+                    mock.confirmations = [];
+                    window.confirm = text => { mock.confirmations.push(text); return true; };
+                    const connect = (platform, start) => {
+                        if (start) mock.calls.push(['login', platform]);
+                        if (mock.sessions[platform].state === 'idle') {
+                            mock.sessions[platform] = {state: 'awaiting_scan'};
+                        }
+                        return mock.sessions[platform];
+                    };
+                    bridge.login = async start => connect('wechat', start);
+                    bridge.login_qq = async start => connect('qq', start);
+                    bridge.library = async () => ({
+                        folders: exported ? [{path: 'exported', name: '刚导出的表情'}, {path: 'other', name: '其他素材'}] : [],
+                        items: exported ? [
+                            ...[1, 2, 3].map(id => ({
+                                id, name: (id === 3 ? '仅预览' : '表情 ' + id) + '.png', folders: ['exported'],
+                                imported: imported && id === 1, archive_only: id === 3,
+                            })),
+                            {id: 4, name: '其他素材.png', folders: ['other']},
+                        ] : [],
+                    });
+                    bridge['export_' + source] = async () => {
+                        mock.calls.push(['export', source]);
+                        exported = true;
+                        mock.task = {running: false, result: {
+                            folder: 'exported', copied: 2, reused: 0, failed: [], exported: 2, total: 2, skipped: [],
+                        }};
+                        return {ok: true};
+                    };
+                    bridge.register = async (...args) => {
+                        mock.calls.push(['register', ...args]);
+                        imported = true;
+                        mock.task = {running: false, confirmed_ids: [1], result: {
+                            ok: false, status: 'paused', total: 2, done: 1, results: [],
+                        }};
+                        return {ok: true};
+                    };
+                }""", source)
+                self.enter(route)
+                expect(page.locator("#export")).to_be_enabled()
+                page.locator("#export").evaluate("button => { button.click(); button.click(); }")
+                expect(page.locator("#sign-in")).to_be_visible()
+                page.evaluate("platform => mock.sessions[platform] = {state: 'succeeded', account: 'source1234'}", source)
+                expect(page.locator('#export')).to_contain_text('source1234')
+                self.assertEqual(page.evaluate('mock.calls'), [['login', source]])
+                page.locator('#export').click()
+                expect(page.locator("#folder-title")).to_have_text("刚导出的表情")
+                page.get_by_role("button", name="表情 1.png").click()
+                page.get_by_role("button", name="表情 2.png").click()
+                button = page.locator("#register-all" if batch else "#register")
+                button.click()
+                expect(page.locator("#sign-in")).to_be_visible()
+                page.locator("#back").click()
+                expect(page.locator("#selection")).to_have_text("已选 2 张")
+                self.assertEqual(page.evaluate("mock.confirmations"), [])
+                button.click()
+                expect(page.locator("#sign-in")).to_be_visible()
+                page.evaluate("platform => mock.sessions[platform] = {state: 'succeeded', account: 'private5678'}", destination)
+                expect(page.locator("#message")).to_contain_text("已确认 1 / 2 张")
+                expect(page.locator("#selection")).to_have_text("已选 1 张")
+                confirmations = page.evaluate("mock.confirmations")
+                self.assertEqual(len(confirmations), 1)
+                self.assertIn("5678", confirmations[0])
+                self.assertNotIn("private5678", confirmations[0])
+                self.assertEqual(page.evaluate("mock.calls"), [
+                    ["login", source], ["export", source], ["login", destination], ["login", destination],
+                    ["register", [1, 2], destination, None, "private5678"],
+                ])
+        self.assertEqual(self.errors, [])
+
+    def test_cross_platform_transfer_stops_if_refresh_fails_or_destination_changes(self):
+        page = self.page
+        page.evaluate("""() => {
+            const bridge = pywebview.api;
+            mock.sessions.wechat = {state: 'succeeded', account: 'account1234'};
+            const library = bridge.library;
+            bridge.library = async platform => {
+                if (mock.failRefresh) throw new Error('work_dir_error');
+                const items = await library(platform);
+                if (mock.switchAccount) {
+                    mock.switchAccount = false;
+                    mock.sessions.wechat = {state: 'succeeded', account: 'other5678'};
+                    await new Promise(resolve => mock.finishRefresh = resolve);
+                }
+                return items;
+            };
+            window.confirm = () => { mock.calls.push(['confirm']); return true; };
+        }""")
+        self.enter("#wechat")
+        expect(page.locator("#target-session")).to_have_attribute("data-state", "succeeded")
+        page.get_by_role("button", name="全部表情", exact=True).click()
+        page.get_by_role("button", name="表情 01.png").click()
+        page.evaluate("mock.failRefresh = true")
+        page.locator("#register").click()
+        expect(page.locator("#message")).to_contain_text("读取表情库")
+        self.assertEqual(page.evaluate("mock.calls"), [])
+
+        page.evaluate("mock.failRefresh = false; mock.switchAccount = true")
+        page.locator("#register").click()
+        expect(page.locator("#target-session")).to_contain_text("other5678")
+        page.evaluate("mock.finishRefresh()")
+        expect(page.locator("#message")).to_contain_text("目标账号已变化")
+        self.assertEqual(page.evaluate("mock.calls"), [])
+
     def test_batch_edit_with_ctrl_shift_and_context_menu_keeps_previews(self):
         self.enter("#to-qq")
         page = self.page
@@ -524,6 +785,7 @@ class DesktopUiTests(unittest.TestCase):
             ("wechat", "wxid_source", "wxid_target", "WX"),
         ):
             with self.subTest(platform=platform):
+                page.reload()
                 page.evaluate("""([platform, source]) => {
                     const bridge = pywebview.api;
                     const path = 'exports/source';
@@ -531,11 +793,18 @@ class DesktopUiTests(unittest.TestCase):
                     let exported = false;
                     let confirmed = [];
                     mock.calls = [];
-                    mock.sessions[platform] = { state: 'succeeded', account: source };
+                    mock.sessions[platform] = { state: 'idle' };
+                    bridge[platform === 'qq' ? 'login_qq' : 'login'] = async start => {
+                        if (start && mock.sessions[platform].state === 'idle') {
+                            mock.calls.push(['login', platform]);
+                            mock.sessions[platform] = {state: 'awaiting_scan'};
+                        }
+                        return mock.sessions[platform];
+                    };
                     bridge.library = async () => ({
                         folders: [
                             ...(exported ? [{ path, name: source, account: source, platform }] : []),
-                            { path: another, name: '另一个来源', account: 'another', platform },
+                            ...(mock.showAnother ? [{ path: another, name: '另一个来源', account: 'another', platform }] : []),
                             { path: 'daily', name: '本地文件夹' },
                         ],
                         items: [
@@ -543,11 +812,12 @@ class DesktopUiTests(unittest.TestCase):
                                 id, name: `来源表情 ${id}.png`, folders: [path],
                                 imported: mock.sessions[platform].account === source || confirmed.includes(id),
                             })) : []),
-                            { id: 3, name: '其他账号表情.png', folders: [another] },
+                            ...(mock.showAnother ? [{ id: 3, name: '其他账号表情.png', folders: [another] }] : []),
                             { id: 4, name: '本地表情.png', folders: ['daily'] },
                         ],
                     });
                     bridge['export_' + platform] = async () => {
+                        mock.calls.push(['export', platform]);
                         exported = true;
                         mock.task = { running: false, result: {
                             account: source, folder: path, copied: 2, reused: 0, failed: [],
@@ -566,30 +836,39 @@ class DesktopUiTests(unittest.TestCase):
                     };
                 }""", [platform, account_from])
                 page.locator(f"#{platform}-node").click()
-                expect(page.locator('#export')).to_have_class('source-ready')
                 expect(page.locator("#workspace")).to_be_visible()
                 expect(page.locator("#direction-toggle")).to_have_text(f"{short} → {short}")
                 expect(page.locator("#manage-favorites")).to_be_hidden()
                 expect(page.locator("#add")).to_be_hidden()
                 expect(page.locator("#register")).to_be_disabled()
+                expect(page.locator('#target-connect')).to_be_disabled()
                 page.locator("#export").click()
+                expect(page.locator("#login-title")).to_contain_text("来源账号")
+                page.evaluate("([platform, account]) => mock.sessions[platform] = {state: 'succeeded', account}", [platform, account_from])
                 expect(page.locator('#export')).to_contain_text(account_from)
-                expect(page.locator('#target-session')).to_have_text(f'待切换 · {account_from}')
+                self.assertEqual(page.evaluate('mock.calls'), [['login', platform]])
+                expect(page.locator('#target-connect')).to_be_disabled()
+                page.locator('#export').click()
+                expect(page.locator('#target-session')).to_have_text('切换到接收账号')
                 expect(page.locator("#grid .card")).to_have_count(2)
-                expect(page.locator("#folders button")).to_have_text([account_from, "另一个来源"])
+                expect(page.locator("#folders button")).to_have_text([account_from])
+                page.evaluate("mock.showAnother = true")
+                page.locator('#reload').click()
+                expect(page.locator("#folders button")).to_have_text([account_from, '另一个来源'])
+                page.get_by_role('button', name='另一个来源', exact=True).click()
+                page.get_by_role('button', name='其他账号表情.png').click()
+                expect(page.locator('#register')).to_be_disabled()
+                page.get_by_role('button', name=account_from, exact=True).click()
                 page.get_by_role("button", name="来源表情 1.png").click()
                 expect(page.locator("#register")).to_be_disabled()
                 expect(page.locator("#register-all")).to_be_disabled()
 
                 page.locator('#target-connect').click()
-                expect(page.locator('#account-dialog-status')).to_have_text(account_from)
-                page.locator('#logout').click()
-                expect(page.locator('#target-session')).to_contain_text('未连接')
-                page.evaluate("""async platform => {
-                    mock.sessions[platform] = {
-                        state: 'awaiting_scan', qr: 'target', image: await pywebview.api.thumbnail(0),
-                    };
-                }""", platform)
+                expect(page.locator("#login-title")).to_contain_text("接收账号")
+                page.evaluate("([platform, account]) => mock.sessions[platform] = {state: 'succeeded', account}", [platform, account_from])
+                expect(page.locator('#message')).to_contain_text('与来源不同')
+                expect(page.locator('#register')).to_be_disabled()
+                expect(page.locator('#target-session')).to_have_text('切换到接收账号')
                 page.locator('#target-connect').click()
                 expect(page.locator("#sign-in")).to_be_visible()
                 page.evaluate("""([platform, account]) => {
@@ -597,7 +876,9 @@ class DesktopUiTests(unittest.TestCase):
                 }""", [platform, account_to])
                 expect(page.locator('#target-session')).to_contain_text(account_to)
                 expect(page.locator("#selection")).to_have_text("已选 1 张")
+                expect(page.locator('#export')).to_have_text('切换来源账号')
                 if platform == "qq":
+                    page.once("dialog", lambda dialog: dialog.accept())
                     page.locator("#register").click()
                     expected_ids = [1]
                 else:
@@ -607,11 +888,32 @@ class DesktopUiTests(unittest.TestCase):
                 count = len(expected_ids)
                 expect(page.locator("#message")).to_contain_text(f"已确认 {count} / {count} 张")
                 self.assertEqual(page.evaluate("mock.calls"), [
-                    ["logout", platform],
+                    ["login", platform], ["export", platform],
+                    ["logout", platform], ["login", platform],
+                    ["logout", platform], ["login", platform],
                     ["register", expected_ids, platform, account_from, account_to],
                 ])
+                page.evaluate("mock.showAnother = false")
                 page.locator("#home").click()
                 expect(page.locator(f"#{platform}-node")).to_be_focused()
+                page.locator(f"#{platform}-node").click()
+                expect(page.locator("#folder-title")).to_have_text(account_from)
+                expect(page.locator("#grid .card")).to_have_count(2)
+                expect(page.locator('#target-session')).to_contain_text(account_to)
+                page.locator('#export').click()
+                expect(page.locator('#login-title')).to_contain_text('来源账号')
+                page.evaluate("([platform, account]) => mock.sessions[platform] = {state: 'succeeded', account}", [platform, account_from])
+                expect(page.locator('#export')).to_contain_text(account_from)
+                expect(page.locator("#folder-title")).to_have_text(account_from)
+                self.assertEqual(page.evaluate("mock.calls.filter(call => call[0] === 'export').length"), 1)
+                page.locator('#change-source-account').click()
+                expect(page.locator('#login-title')).to_contain_text('来源账号')
+                page.evaluate("([platform, account]) => mock.sessions[platform] = {state: 'succeeded', account}", [platform, account_from])
+                expect(page.locator('#export')).to_contain_text(account_from)
+                self.assertEqual(page.evaluate("mock.calls.filter(call => call[0] === 'export').length"), 1)
+                page.locator('#export').click()
+                expect(page.locator('#message')).to_contain_text('导出 2 张' if platform == 'qq' else '已导出 2 / 2 张')
+                self.assertEqual(page.evaluate("mock.calls.filter(call => call[0] === 'export').length"), 2)
         self.assertEqual(self.errors, [])
 
     def test_wechat_and_douyin_exports_open_the_result_then_allow_folder_switching(self):

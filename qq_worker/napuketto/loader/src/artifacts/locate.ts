@@ -31,17 +31,25 @@ export async function resolveQqFiles(options: ResolveQqFilesOptions = {}): Promi
     // L0：显式文件根（参数 > 环境变量）
     const explicitDir = options.qqFilesDir ?? process.env["NAPUKETTO_QQ_FILES"];
     if (explicitDir !== undefined && explicitDir !== "") {
-        return resolveFromRoot(resolve(explicitDir), "cached");
+        try {
+            return resolveFromRoot(resolve(explicitDir), "cached");
+        } catch {
+            // A stale explicit path must not hide an installed or cached runtime.
+        }
     }
     // L1：本机安装（参数 > 环境变量 > 注册表/常见路径）
     const qqPath = options.qqPath ?? process.env["NAPUKETTO_QQ_PATH"];
     if (qqPath !== undefined && qqPath !== "") {
-        return resolveQqInstall(qqPath);
+        try {
+            return resolveQqInstall(qqPath);
+        } catch {
+            // Continue through the other known runtime sources.
+        }
     }
     try {
         return resolveQqInstall();
     } catch {
-        // 本机未安装 → 落 L2
+        // A missing or incomplete installed QQ must not hide a usable cache.
     }
     // L2：数据根缓存（下载解包产物；结构 <数据根>/qq-files/<版本>/）
     const dataRoot = resolveDataRoot(options.dataRoot);
@@ -133,7 +141,12 @@ export async function ensureQqFiles(
     options.onStage?.(
         `下载 QQ 官方安装包 ${version}（首次使用需下载，约 300MB）…`,
     );
-    await downloadFile({ dest: installerPath, url, expectedSha256: release.sha256 });
+    try {
+        await downloadFile({ dest: installerPath, url, expectedSha256: release.sha256 });
+    } catch (error) {
+        await rm(installerPath, { force: true });
+        throw error;
+    }
     options.onStage?.(`QQ 安装包下载完成，sha256 校验通过（${release.sha256.slice(0, 12)}…）`);
 
     // 3. 解包 + 提取（失败清理缓存残留；临时文件无论如何清理）

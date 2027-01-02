@@ -34,6 +34,10 @@
     <div class="sign-in-panel">
       <button id="back" class="quiet" type="button"><span aria-hidden="true">‹</span> 返回</button>
       <h1 id="login-title" tabindex="-1"></h1>
+      <div id="qq-login-hint" hidden>
+        <p>如果要用的账号已登录官方电脑版 QQ，请先右键系统托盘里的 QQ 图标，选择「退出」，再回到表情随行扫码。</p>
+        <button id="dismiss-qq-login-hint" class="quiet" type="button" aria-label="关闭 QQ 扫码提示">关闭</button>
+      </div>
       <div class="qr-frame" hidden>
         <img id="qr" width="200" height="200" alt="登录二维码">
       </div>
@@ -57,6 +61,7 @@
       <section class="source" aria-label="收藏来源">
         <button id="export" type="button">导出 QQ 收藏</button>
         <button id="change-source-account" class="quiet" type="button" hidden>切换来源账号</button>
+        <button id="read-local-qq" class="quiet" type="button" hidden>从本机 QQ 读取</button>
         <button id="save-telegram-pack" type="button" hidden>保存表情包 ZIP</button>
       </section>
 

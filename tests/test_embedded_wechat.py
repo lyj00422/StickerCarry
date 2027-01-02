@@ -104,6 +104,24 @@ class ClientSelectionTests(unittest.TestCase):
             Desktop(args)._login_state(client, "attempt"), {"state": "succeeded"}
         )
 
+    def test_retired_wechat_login_attempt_allows_a_new_qr(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            args = build_parser().parse_args(["desktop", "--work-dir", temporary])
+            desktop = Desktop(args)
+            desktop._client = client = Mock()
+            desktop._login_path = Path(temporary) / "login.json"
+            desktop._save_login("old-key", "old-attempt")
+            client._id.side_effect = lambda value: value["id"]
+            client._request.side_effect = [
+                {"authenticated": False},
+                StickerApiError("http_410:login-attempts:operation_expired"),
+                {"id": "new-attempt"},
+            ]
+            self.assertEqual(desktop.login(start=True), {"state": "starting"})
+            self.assertEqual(client._request.call_args.args, ("POST", "/login-attempts"))
+            self.assertNotEqual(client._request.call_args.kwargs["key"], "old-key")
+            self.assertEqual(desktop._load_login(client)[1], "new-attempt")
+
 
 @unittest.skipIf(_qqwx_native is None, "install the native wheel first")
 class NativeStickerTests(unittest.TestCase):

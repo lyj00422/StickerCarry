@@ -25,17 +25,23 @@ def _detect_image_ext(data):
     return ""
 
 
+def _sync_favorites(client, should_stop):
+    if should_stop():
+        raise StickerApiError("cancelled")
+    job = client._request(
+        "POST",
+        "/sticker-syncs",
+        payload={"scope": "saved"},
+        key=f"qqwx-sync-{uuid.uuid4()}",
+    )
+    client._wait_job(f"/jobs/{client._id(job)}", should_stop)
+
+
 def favorite_list(client, *, refresh=False):
     if refresh:
         if client._request("GET", "").get("authenticated") is not True:
             raise StickerApiError("login_required")
-        job = client._request(
-            "POST",
-            "/sticker-syncs",
-            payload={"scope": "saved"},
-            key=f"qqwx-sync-{uuid.uuid4()}",
-        )
-        client._wait_job(f"/jobs/{client._id(job)}", lambda: False)
+        _sync_favorites(client, lambda: False)
     saved = client._request("GET", "/custom-stickers")
     return {
         "items": [
@@ -107,11 +113,18 @@ def reorder_favorites(
     return {"ok": True, "collection": saved}
 
 
-def export_saved(client, output_dir, *, should_stop=None, on_progress=None):
+def export_saved(client, output_dir, *, refresh=False, should_stop=None, on_progress=None):
     """Save original media without transcoding and retain downloaded files on cancellation."""
     should_stop = should_stop or (lambda: False)
     if client._request("GET", "").get("authenticated") is not True:
         raise StickerApiError("login_required")
+    if refresh:
+        try:
+            _sync_favorites(client, should_stop)
+        except StickerApiError as error:
+            if str(error) != "cancelled":
+                raise
+            return {"ok": False, "cancelled": True, "total": 0, "exported": 0, "files": [], "skipped": []}
     items = client._request("GET", "/custom-stickers").get("items")
     if not isinstance(items, list):
         raise StickerApiError("invalid_wechat_response")

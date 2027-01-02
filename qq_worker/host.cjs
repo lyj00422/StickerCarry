@@ -8,13 +8,20 @@ const { createInterface } = require('node:readline');
 const protocolWrite = process.stdout.write.bind(process.stdout);
 process.stdout.write = process.stderr.write.bind(process.stderr);
 const send = message => protocolWrite(`\nQQWX ${JSON.stringify(message)}\n`);
-const status = (state, details = {}) => send({ status: { state, ...details } });
+let loginStatus = { state: 'starting', scanned: false };
+function status(state, details = {}) {
+  const scanned = ['awaiting_approval', 'authenticating', 'succeeded'].includes(state)
+    || (state === 'error' && loginStatus.scanned);
+  loginStatus = { state, scanned, ...details };
+  send({ status: loginStatus });
+}
 const failure = code => Object.assign(new Error(code), { code });
 let core;
 let messageServices;
 let service;
 let account;
 let activeQr;
+let qrTimedOut = false;
 let closed = false;
 
 async function connect() {
@@ -37,6 +44,7 @@ async function connect() {
   const login = await core.login({
     appid,
     qrOnly: true,
+    qrScanTimeoutMs: 45_000,
     onLoginProgress(progress) {
       if (progress.state === 'waiting_scan' && progress.qr.pngBase64) {
         const png = progress.qr.pngBase64;
@@ -46,13 +54,16 @@ async function connect() {
         status('awaiting_approval', activeQr);
       } else if (progress.state === 'logged_in') {
         activeQr = undefined;
-        status('authenticating');
+        status('authenticating', { step: 'activate' });
+      } else if (progress.state === 'failed') {
+        qrTimedOut = progress.timedOut === true;
       }
     },
   });
   if (closed) return;
-  status('authenticating');
+  status('authenticating', { step: 'activate' });
   await session.activate(login, appid);
+  status('authenticating', { step: 'ready' });
   await session.waitReady();
   if (closed) return;
   try {
@@ -75,7 +86,7 @@ async function connect() {
     messageServices.loginBridge.register();
   }
   account = String(login.uin);
-  if (service) status('succeeded', { account });
+  if (service) status('succeeded', { account, step: 'ready' });
 }
 
 async function listFavorites() {
@@ -175,7 +186,16 @@ input.on('close', () => {
   closed = true;
   try { messageServices?.dispose(); } finally { process.exit(0); }
 });
-connect().catch(error => status('error', { code: error.code === 'qq_favorites_unavailable' ? error.code : 'qq_login_failed' }));
+connect().catch(error => {
+  const step = loginStatus.step || (loginStatus.state === 'authenticating' ? 'ready' : 'login');
+  const code = error.code === 'qq_favorites_unavailable'
+    ? 'qq_favorites_unavailable'
+    : step === 'activate' ? 'qq_session_activation_failed'
+      : step === 'ready' ? 'qq_service_not_ready'
+        : qrTimedOut ? (loginStatus.scanned ? 'qq_confirm_timeout' : 'qq_scan_timeout')
+          : 'qq_login_failed';
+  status('error', { code, step });
+});
 void serve();
 
 async function serve() {

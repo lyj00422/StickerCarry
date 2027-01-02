@@ -10,6 +10,7 @@ const previewCache = new Map();
 const folderButtons = new Map();
 const cardButtons = new Map();
 const sessions = { wechat: { state: 'checking' }, qq: { state: 'checking' } };
+const recipients = { wechat: null, qq: null };
 const webSources = {
   douyin: { open: 'open_douyin_login', status: 'douyin_login_status', read: 'start_douyin_collection' },
 };
@@ -71,6 +72,7 @@ let loginGeneration = 0;
 let loginIntent = null;
 let webLoginGeneration = 0;
 let switchingSource = false;
+let qqLoginHintDismissed = false;
 
 const loginMessages = {
   idle: '等待登录', preparing: '正在准备 QQ 运行文件，首次使用可能需要下载…',
@@ -166,8 +168,26 @@ const errorMessages = {
   qq_runtime_missing: ['Q01', '找不到 QQ 后台组件，请使用包含运行组件的版本'],
   qq_runtime_error: ['Q02', 'QQ 后台组件启动失败'], qq_disconnected: ['Q03', 'QQ 已断开，请重新登录'],
   qq_component_unavailable: ['Q04', '无法准备 QQ 登录组件，请检查网络后重试'],
+  qq_download_http_403: ['Q04-HTTP403', 'QQ 组件下载被服务器拒绝，可重试或安装最新版电脑版 QQ。'],
+  qq_download_http_404: ['Q04-HTTP404', 'QQ 组件下载地址暂不可用，可重试或更新电脑版 QQ。'],
+  qq_download_network: ['Q04-NET', 'QQ 组件下载中断，请检查网络后重试。'],
+  qq_component_hash_failed: ['Q04-HASH', 'QQ 组件校验失败，请重新准备组件。'],
+  qq_component_unpack_failed: ['Q04-UNPACK', 'QQ 组件解包失败，请重试或更新电脑版 QQ。'],
+  qq_component_load_failed: ['Q04-LOAD', 'QQ 组件无法加载，请更新电脑版 QQ 后重试。'],
+  qq_worker_interrupted: ['Q03-WORKER', 'QQ 登录进程已中断，请重新连接。'],
+  qq_host_interrupted: ['Q03-HOST', 'QQ 会话进程已中断，请重新连接。'],
+  qq_scan_timeout: ['Q07-SCAN', '等待扫码超时，请刷新二维码后重试。'],
+  qq_scan_unacknowledged: ['Q07-NO-SCAN', '电脑端暂未收到手机 QQ 的扫码结果。'],
+  qq_confirm_timeout: ['Q07-CONFIRM', '已扫码但未收到登录确认，请在手机确认后重试。'],
+  qq_login_failed: ['Q07-FAIL', 'QQ 登录失败，请重新连接。'],
+  qq_session_activation_failed: ['Q07-ACT', 'QQ 会话启动失败，请重新连接。'],
+  qq_session_activation_timeout: ['Q07-ACT-TIMEOUT', '手机已确认登录，但电脑端启动 QQ 会话超时，请重试。'],
+  qq_service_not_ready: ['Q07-READY', 'QQ 收藏服务未就绪，请重新连接。'],
+  qq_service_ready_timeout: ['Q07-READY-TIMEOUT', 'QQ 会话已启动，但收藏服务准备超时，请重试。'],
+  qq_local_no_images: ['Q04-LOCAL-EMPTY', '本机 QQ 缓存中没有可用的收藏原图。'],
+  qq_local_unavailable: ['Q04-LOCAL-IO', '本机 QQ 收藏目录无法读取，请检查目录权限。'],
   qq_favorites_unavailable: ['Q05', '当前 QQ 组件无法读写收藏表情'],
-  qq_login_required: ['Q06', '请先登录目标 QQ'], qq_login_failed: ['Q07', 'QQ 登录失败，请重新连接'],
+  qq_login_required: ['Q06', '请先登录目标 QQ'],
   wechat_login_required: ['E19', '请先登录目标微信'],
   target_account_changed: ['E20', '目标账号已变化，请确认目标账号后重试。'],
   source_export_not_found: ['E21', '请先导出来源账号的收藏。'],
@@ -248,6 +268,14 @@ const unavailableReasons = {
   pagination_capacity_exceeded: ['M05', '微信组件的查询容量已满，稍后重试'],
 };
 const terminalLoginStates = new Set(['expired', 'failed', 'rejected', 'cancelled', 'needs_login', 'error']);
+const qqLoginFailuresWithExitHint = new Set([
+  'qq_scan_timeout', 'qq_confirm_timeout', 'qq_login_failed', 'qq_session_activation_failed',
+  'qq_service_not_ready', 'qq_disconnected', 'qq_session_activation_timeout', 'qq_service_ready_timeout',
+]);
+const qqSessionLabels = {
+  activate: '手机已确认，正在启动 QQ 会话…',
+  ready: 'QQ 会话已启动，正在准备收藏服务…',
+};
 const connectionLabels = {
   checking: '检查中', succeeded: '已连接', reconnecting: '恢复中', error: '连接异常',
   preparing: '准备中', starting: '连接中', queued: '连接中', resuming: '恢复中',
@@ -303,6 +331,16 @@ function diagnostic(code) {
 function loginProblem(platform, status) {
   const {code, service, step, state} = status;
   let [tag, text] = diagnostic(code);
+  if (platform === 'wechat' && tag === 'H500' && step === 'session') {
+    const stage = code.split(':')[1];
+    if (stage === 'account') {
+      tag += '-A';
+      text = '读取当前微信会话失败。若重试仍失败，请退出并重新打开表情随行。';
+    } else if (stage === 'login-attempts') {
+      tag += '-L';
+      text = '读取上次微信扫码记录失败，请重试。';
+    }
+  }
   if (platform === 'wechat' && Object.hasOwn(loginServices, service)) {
     [tag, text] = loginServices[service];
   } else if (tag.startsWith('W')) {
@@ -341,13 +379,18 @@ function isAccountTransfer() {
   return routes[route].source === target && Object.hasOwn(sessions, target);
 }
 
+function isQqWechatTransfer() {
+  return route === 'wechat' || route === 'to-qq';
+}
+
 function isExternal() {
   return !Object.hasOwn(sessions, routes[route].source);
 }
 
 function targetLogin() {
   const session = sessions[target];
-  return session?.state === 'succeeded' ? session.account : null;
+  const account = session?.state === 'succeeded' ? session.account : null;
+  return !isAccountTransfer() || recipients[target] === account ? account : null;
 }
 
 function sourceAccount() {
@@ -355,7 +398,8 @@ function sourceAccount() {
 }
 
 function pendingImports() {
-  const scoped = isAccountTransfer() || ((isExternal() || ['telegram', 'xiaohongshu'].includes(target)) && folder);
+  const scoped = isAccountTransfer()
+    || (folder && (isQqWechatTransfer() || isExternal() || ['telegram', 'xiaohongshu'].includes(target)));
   return library.items.filter(item => !item.imported && !item.archive_only && (!scoped || item.folders.includes(folder)));
 }
 
@@ -378,14 +422,23 @@ function renderTargetConnection() {
   if (!session) return;
   const platform = platforms[target].name;
   const state = el('target-session');
-  const source = isAccountTransfer() ? sourceAccount() : null;
-  const sameAccount = Boolean(source && session.state === 'succeeded' && session.account === source);
-  const status = sameAccount ? '待切换' : connectionLabels[session.state] || '未连接';
-  const account = session.state === 'succeeded' && session.account ? ` · ${session.account}` : '';
+  const accountTransfer = isAccountTransfer();
+  const source = accountTransfer ? sourceAccount() : null;
+  const connected = session.state === 'succeeded' && session.account;
+  const recipient = targetLogin();
+  const needsSwitch = Boolean(accountTransfer && source && connected && (!recipient || recipient === source));
+  let status = connectionLabels[session.state] || '未连接';
+  if (accountTransfer) {
+    if (!source) status = '请先导出或选择来源';
+    else if (needsSwitch) status = '切换到接收账号';
+    else if (session.state === 'idle') status = '登录接收账号';
+  }
+  const account = recipient && (!accountTransfer || (source && !needsSwitch)) ? ` · ${recipient}` : '';
   setText('target-platform', platform);
   setText(state.id, status + account);
-  state.dataset.state = sameAccount ? 'awaiting_approval' : session.state;
-  button.disabled = busy || favoritesLoading || switchingSource;
+  state.dataset.state = accountTransfer && !source ? 'idle' : needsSwitch ? 'awaiting_approval' : session.state;
+  button.disabled = busy || favoritesLoading || switchingSource || (accountTransfer && (!source || loading))
+    || Boolean(loginIntent && !loginIntent.finished);
   const name = `导入 · ${platform} ${status}${account}`;
   button.title = session.code ? `${name}\n${loginProblem(target, session)}` : name;
   button.setAttribute('aria-label', name);
@@ -411,23 +464,31 @@ function renderSourceActions() {
   const webSession = webSessions[source];
   const session = webSession || sessions[source];
   const ready = session?.state === (webSession ? 'ready' : 'succeeded') && Boolean(session?.account);
+  const accountTransfer = isAccountTransfer();
+  const switchingToSource = accountTransfer && ready && recipients[source] === session.account;
   let label = '读取 Telegram 贴纸';
   if (session) {
     const app = source === 'qq' ? ' QQ ' : platform.name;
     const exportLabel = platform.exportLabel || `读取${app}收藏`;
     label = ready ? `${exportLabel} · ${session.account}` : `登录${app}账号`;
     if (!ready && webSession?.state === 'waiting') label = `等待${app}登录…`;
+    if (accountTransfer && !ready) label = `登录${app}来源账号`;
   }
+  if (switchingToSource) label = '切换来源账号';
   setText('export', label);
-  el('export').classList.toggle('source-ready', ready);
+  el('export').classList.toggle('source-ready', ready && !switchingToSource);
   const change = el('change-source-account');
-  change.hidden = !ready;
+  change.hidden = !ready || Boolean(switchingToSource);
+  const local = el('read-local-qq');
+  local.hidden = route !== 'wechat';
+  local.disabled = busy || loading || switchingSource || managing || Boolean(loginIntent && !loginIntent.finished);
   change.disabled = switchingSource || busy || loading || managing;
-  setText(change.id, source === 'qq' ? '切换 QQ 账号' : `切换${platform.name}账号`);
+  setText(change.id, accountTransfer ? '切换来源账号' : source === 'qq' ? '切换 QQ 账号' : `切换${platform.name}账号`);
 }
 
 function updateConnection(platform, status) {
   const previous = sessions[platform];
+  if (status.state === 'succeeded' && status.account !== recipients[platform]) recipients[platform] = null;
   sessions[platform] = { state: status.state, code: status.code, account: status.account, service: status.service, step: status.step };
   renderTargetConnection();
   renderSourceActions();
@@ -536,6 +597,7 @@ function returnFromLogin(focus) {
   loginIntent = null;
   showQr(false);
   el('qr').removeAttribute('src');
+  updateControls();
   showWorkspaceFocus(focus);
 }
 
@@ -558,14 +620,21 @@ function openAccount(platform, trigger) {
 async function signIn(platform, onSuccess, trigger, refresh = false, separate = false) {
   const current = ++loginGeneration;
   loginIntent = { platform, onSuccess, trigger };
+  updateControls();
   const app = platforms[platform].name;
+  const sourceLogin = trigger === el('export') || trigger === el('change-source-account');
+  const title = isAccountTransfer() ? `登录${app}${sourceLogin ? '来源' : '接收'}账号` : `连接${app}`;
 
   const loginTimeout = 5 * 60 * 1000;
   let deadline = Date.now() + loginTimeout;
   const preparationDeadline = Date.now() + 30 * 60 * 1000;
+  const qqScanReminderDelay = 10000;
+  let qqScanWaitingSince = null;
   let knownQr = null;
+  let lastStage = 'scan';
   let start = true;
   let showedLogin = false;
+  el('qq-login-hint').hidden = true;
   el('separate-store').hidden = true;
   if (!el('sign-in').hidden) {
     showQr(false);
@@ -581,19 +650,29 @@ async function signIn(platform, onSuccess, trigger, refresh = false, separate = 
       status = { state: 'error', code: error.message };
     }
     if (current !== loginGeneration) return;
+    if (platform === 'qq' && !start && status.state === 'idle') {
+      status = {state: 'error', code: 'qq_worker_interrupted'};
+    }
     refresh = false;
     separate = false;
     const now = Date.now();
+    if (status.state === 'awaiting_scan') lastStage = 'scan';
+    if (status.state === 'awaiting_approval' || status.state === 'authenticating' || status.scanned) lastStage = 'confirm';
     if (status.state === 'preparing' && now < preparationDeadline) deadline = now + loginTimeout;
-    if (!terminalLoginStates.has(status.state) && status.state !== 'succeeded' && now > deadline) status = { state: 'expired' };
-    const qqChanged = updateConnection(platform, status);
+    if (!terminalLoginStates.has(status.state) && status.state !== 'succeeded' && now > deadline) {
+      status = platform === 'qq'
+        ? { state: 'error', code: lastStage === 'confirm' ? 'qq_confirm_timeout' : 'qq_scan_timeout' }
+        : { state: 'expired' };
+    }
+    const targetChanged = updateConnection(platform, status);
     if (status.state === 'succeeded') {
       if (!el('sign-in').hidden) returnFromLogin(onSuccess ? null : trigger);
       else {
         ++loginGeneration;
         loginIntent = null;
+        updateControls();
       }
-      if (qqChanged && !managing) {
+      if (targetChanged && !managing) {
         const currentDirection = navigation;
         await loadLibrary();
         if (currentDirection !== navigation || current + 1 !== loginGeneration) return;
@@ -603,7 +682,7 @@ async function signIn(platform, onSuccess, trigger, refresh = false, separate = 
     }
     if (!showedLogin) {
       showedLogin = true;
-      setText('login-title', `连接${app}`);
+      setText('login-title', title);
       el('qr').alt = `${app}登录二维码`;
       el('retry').hidden = true;
       el('qr').removeAttribute('src');
@@ -615,13 +694,22 @@ async function signIn(platform, onSuccess, trigger, refresh = false, separate = 
       knownQr = status.qr;
     }
     const awaitingScan = status.state === 'awaiting_scan' || status.state === 'awaiting_approval';
-    showQr(awaitingScan && Boolean(knownQr) && status.qr === knownQr);
+    const qrVisible = awaitingScan && Boolean(knownQr) && status.qr === knownQr;
+    showQr(qrVisible);
+    const waitingForQqScan = platform === 'qq' && status.state === 'awaiting_scan' && qrVisible;
+    qqScanWaitingSince = waitingForQqScan ? (qqScanWaitingSince ?? now) : null;
+    const scanReminderIn = qqScanWaitingSince === null ? null : qqScanWaitingSince + qqScanReminderDelay - now;
+    const scanUnacknowledged = scanReminderIn !== null && scanReminderIn <= 0;
     const terminal = terminalLoginStates.has(status.state);
-    const label = status.state === 'awaiting_scan' ? `请使用手机${app}扫码` : loginMessages[status.state];
+    const qqSessionLabel = platform === 'qq' && status.state === 'authenticating' && qqSessionLabels[status.step];
+    const label = scanUnacknowledged ? describe('qq_scan_unacknowledged')
+      : qqSessionLabel || status.detail || (status.state === 'awaiting_scan' ? `请使用手机${app}扫码` : loginMessages[status.state]);
     const text = terminal
       ? loginProblem(platform, status) : label || '暂时无法连接，请重试。';
     setText('login-status', text);
-    el('login-status').classList.toggle('error', terminal);
+    el('login-status').classList.toggle('error', terminal || scanUnacknowledged);
+    el('qq-login-hint').hidden = qqLoginHintDismissed || !(platform === 'qq' && (waitingForQqScan
+      || (terminal && qqLoginFailuresWithExitHint.has(status.code))));
     const canRefresh = status.state === 'awaiting_scan';
     setText('retry', canRefresh ? '刷新二维码' : '重试');
     el('retry').hidden = !canRefresh && !terminal;
@@ -631,7 +719,7 @@ async function signIn(platform, onSuccess, trigger, refresh = false, separate = 
       return;
     }
     start = restoring || status.state === 'retrying_start';
-    await wait(1300);
+    await wait(scanReminderIn > 0 ? Math.min(1300, scanReminderIn) : 1300);
   }
 }
 
@@ -666,8 +754,12 @@ async function loadLibrary() {
       if (!available.has(id)) selection.delete(id);
     }
     if (folder && !library.folders.some(item => item.path === folder)) folder = null;
+    if (isAccountTransfer() && folder === null && library.folders.length === 1) {
+      folder = library.folders[0].path;
+    }
     renderFolders();
     renderGrid();
+    return true;
   } catch (error) {
     if (current !== navigation || request !== libraryRequest) return;
     loadFailed = true;
@@ -682,7 +774,7 @@ async function loadLibrary() {
 }
 
 function updateControls() {
-  const locked = busy || loading;
+  const locked = busy || loading || switchingSource || Boolean(loginIntent && !loginIntent.finished);
   const accountTransfer = isAccountTransfer();
   let canImport = true;
   if (accountTransfer || (isExternal() && Object.hasOwn(sessions, target))) {
@@ -721,6 +813,9 @@ function updateEmptyState() {
     setText('empty-title', '正在读取表情库…');
   } else if (loadFailed) {
     setText('empty-title', '无法读取表情库');
+  } else if (isAccountTransfer() && folder === null) {
+    const hint = sessions[target].state === 'succeeded' ? '点击「导出收藏」保存来源账号的表情' : '请先登录来源账号';
+    setText('empty-title', library.folders.length ? '请选择来源账号的导出目录' : hint);
   } else if (folder === null && webSessions[routes[route].source]) {
     const source = routes[route].source;
     const state = webSessions[source].state;
@@ -902,7 +997,7 @@ function refreshLibrary() {
 // Only locally formatted messages may bypass the error-code formatter.
 class TaskProblem extends Error {}
 
-async function run(kind, input, preparedStart = null) {
+async function run(kind, input, preparedStart = null, confirmedAccount = null) {
   if (busy) return;
   const current = navigation;
   const readingTelegram = kind === 'external' && input?.[1] === 'desktop_packs';
@@ -910,16 +1005,16 @@ async function run(kind, input, preparedStart = null) {
   const registerArgs = [input, target];
   if (kind === 'register' && isAccountTransfer()) {
     const source = sourceAccount();
-    const destination = targetLogin();
+    const destination = confirmedAccount || targetLogin();
     if (!source || !destination || source === destination) return;
     registerArgs.push(source, destination);
-  } else if (kind === 'register' && isExternal()) {
-    const destination = targetLogin();
+  } else if (kind === 'register' && (confirmedAccount || isExternal())) {
+    const destination = confirmedAccount || targetLogin();
     if (!destination) return;
     registerArgs.push(null, destination);
   }
   activeOperation = {
-    export: '导出 QQ 收藏', export_wechat: '导出微信收藏',
+    export: '导出 QQ 收藏', export_wechat: '导出微信收藏', local_qq: '读取本机 QQ 收藏',
     register: `导入${platforms[target].name}收藏`, favorites: `修改${platforms[target].name}收藏`,
     external: `读取${platforms[routes[route].source].name}图片`,
     telegram_pack: '创建 Telegram 表情包', save_telegram_pack: '保存 Telegram 表情包',
@@ -946,6 +1041,7 @@ async function run(kind, input, preparedStart = null) {
     if (!start && kind === 'export') start = await api().export_qq();
     else if (!start && kind === 'favorites') start = await api().apply_favorite_changes(target, savedFavorites.revision, favoriteDraft.map(item => item.id));
     else if (!start && kind === 'export_wechat') start = await api().export_wechat();
+    else if (!start && kind === 'local_qq') start = await api().read_local_qq(input);
     else if (!start && kind === 'external') start = await api().import_external(...input);
     else if (!start && kind === 'telegram_pack') start = await api().create_telegram_pack(...input);
     else if (!start && kind === 'save_telegram_pack') start = await api().save_telegram_pack(input);
@@ -1107,11 +1203,13 @@ async function finishTask(kind, task) {
   }
   const stopped = result.cancelled ? '已停止 · ' : '';
   const refreshHint = loadFailed ? ' · 表情库刷新失败，请重试' : '';
-  if (kind === 'export') {
+  if (kind === 'export' || kind === 'local_qq') {
     if (typeof result.copied !== 'number') throw new TaskProblem(describe(result.error || result.status));
-    const summary = `导出 ${result.copied} 张，复用 ${result.reused} 张，失败 ${result.failed.length} 张`;
-    message(stopped + summary + refreshHint, loadFailed || result.failed.length > 0);
-    showErrors(result.failed);
+    const summary = kind === 'local_qq'
+      ? `已读取本机缓存 ${result.copied} 张，复用 ${result.reused} 张，跳过 ${result.skipped} 张`
+      : `导出 ${result.copied} 张，复用 ${result.reused} 张，失败 ${result.failed.length} 张`;
+    message(stopped + summary + refreshHint, loadFailed || Boolean(result.failed?.length) || Boolean(result.skipped));
+    showErrors(result.failed || []);
   } else {
     if (typeof result.exported !== 'number') throw new TaskProblem(describe(result.error || result.status));
     const summary = `已导出 ${result.exported} / ${result.total} 张，跳过 ${result.skipped.length} 张`;
@@ -1455,7 +1553,31 @@ el('favorites-move').addEventListener('click', () => {
 el('favorites-position').addEventListener('keydown', event => {
   if (event.key === 'Enter') el('favorites-move').click();
 });
-el('target-connect').addEventListener('click', event => openAccount(target, event.currentTarget));
+el('target-connect').addEventListener('click', event => {
+  const trigger = event.currentTarget;
+  if (!isAccountTransfer()) {
+    openAccount(target, trigger);
+    return;
+  }
+  const source = sourceAccount();
+  const connected = sessions[target].state === 'succeeded' && sessions[target].account;
+  if (!source) return;
+  if (targetLogin() && connected !== source) {
+    openAccount(target, trigger);
+    return;
+  }
+  const checkRecipient = async () => {
+    const recipient = sessions[target].account;
+    if (!recipient) message(describe(`${target}_login_required`), true);
+    else if (recipient === source) message(describe('same_transfer_account'), true);
+    else {
+      recipients[target] = recipient;
+      await refreshLibrary();
+    }
+  };
+  if (connected) void switchAccount(target, trigger, checkRecipient, '切换接收账号');
+  else void signIn(target, checkRecipient, trigger);
+});
 el('logout').addEventListener('click', async event => {
   const platform = accountDialogPlatform;
   const button = event.currentTarget;
@@ -1464,6 +1586,7 @@ el('logout').addEventListener('click', async event => {
   try {
     const result = await api().logout(platform);
     if (!result.ok) throw new Error(result.error);
+    recipients[platform] = null;
     ++loginGeneration;
     updateConnection(platform, { state: 'idle' });
     if (platform === target) {
@@ -1629,6 +1752,11 @@ function renderRouteMap() {
 }
 
 renderRouteMap();
+el('dismiss-qq-login-hint').addEventListener('click', () => {
+  qqLoginHintDismissed = true;
+  el('qq-login-hint').hidden = true;
+  el('retry').focus();
+});
 el('retry').addEventListener('click', () => {
   if (loginIntent) signIn(loginIntent.platform, loginIntent.onSuccess, loginIntent.trigger, !loginIntent.finished);
 });
@@ -1672,35 +1800,74 @@ el('export').addEventListener('click', event => {
   }
   if (source === 'telegram') {
     openSourceDialog(source);
-  } else if (sessions[source].state === 'succeeded' && sessions[source].account) {
-    void run(source === 'qq' ? 'export' : 'export_wechat');
   } else {
-    void signIn(source, null, event.currentTarget);
+    const exportKind = source === 'qq' ? 'export' : 'export_wechat';
+    const account = sessions[source].state === 'succeeded' && sessions[source].account;
+    if (account && isAccountTransfer() && recipients[source] === account) {
+      void switchAccount(source, event.currentTarget, null, '切换来源账号');
+    } else if (account) {
+      void run(exportKind);
+    } else {
+      if (isAccountTransfer()) recipients[source] = null;
+      void signIn(source, null, event.currentTarget);
+    }
   }
 });
-el('change-source-account').addEventListener('click', async () => {
-  if (switchingSource || busy || managing) return;
-  const source = routes[route].source;
-  if (webSources[source]) {
-    await connectWebSource(source, true);
-    return;
+el('read-local-qq').addEventListener('click', async () => {
+  const current = navigation;
+  switchingSource = true;
+  updateControls();
+  try {
+    const result = await api().qq_local_accounts();
+    if (current !== navigation) return;
+    if (!result.ok) throw new Error(result.error);
+    if (!result.accounts.length) {
+      message('未找到本机 QQ 收藏缓存。请检查 QQ 是否在这台电脑上登录过。', true);
+      return;
+    }
+    const choices = result.accounts.map((item, index) => `${index + 1}. QQ ${item.qq}（${item.count} 个文件）`).join('\n');
+    const answer = window.prompt(`只读取这台电脑上已有的原图，数量可能少于手机收藏。请选择账号编号：\n${choices}`);
+    if (answer === null) return;
+    const selected = result.accounts[Number(answer) - 1];
+    if (!selected) {
+      message('账号编号无效，请重新选择。', true);
+      return;
+    }
+    await run('local_qq', selected.qq);
+  } catch (error) {
+    if (current === navigation) message(describe(error.message), true, '读取本机 QQ');
+  } finally {
+    switchingSource = false;
+    updateControls();
   }
+});
+
+async function switchAccount(platform, trigger, onSuccess, action) {
+  if (switchingSource || busy || loading || managing) return;
   const current = navigation;
   switchingSource = true;
   ++loginGeneration;
   updateControls();
   try {
-    const result = await api().logout(source);
+    const result = await api().logout(platform);
     if (!result.ok) throw new Error(result.error);
+    recipients[platform] = null;
     ++loginGeneration;
-    updateConnection(source, {state: 'idle'});
-    if (current === navigation) void signIn(source, null, el('export'));
+    updateConnection(platform, {state: 'idle'});
+    if (current === navigation) void signIn(platform, onSuccess, trigger);
   } catch (error) {
-    if (current === navigation) message(describe(error.message), true, '切换来源账号');
+    if (current === navigation) message(describe(error.message), true, action);
   } finally {
     switchingSource = false;
     updateControls();
   }
+}
+
+el('change-source-account').addEventListener('click', () => {
+  if (switchingSource || busy || managing) return;
+  const source = routes[route].source;
+  if (webSources[source]) void connectWebSource(source, true);
+  else void switchAccount(source, el('export'), null, '切换来源账号');
 });
 async function connectWebSource(source, switchAccount = false) {
   const config = webSources[source];
@@ -1745,6 +1912,7 @@ function updateSourceDialog() {
   const account = source === 'qq' || source === 'wechat';
   el('source-telegram-fields').hidden = source !== 'telegram';
   el('export-source-account').hidden = !account;
+  if (account) setText('export-source-account', sessions[source].state === 'succeeded' ? '导出当前账号收藏' : '登录来源账号');
   el('source-local-actions').hidden = account || source === 'telegram';
 }
 el('external-source').addEventListener('change', updateSourceDialog);
@@ -1758,7 +1926,11 @@ for (const [id, mode] of [['read-source-files', 'files'], ['read-source-folder',
 el('export-source-account').addEventListener('click', () => {
   const source = el('external-source').value;
   el('source-dialog').close();
-  void signIn(source, () => run(source === 'qq' ? 'export' : 'export_wechat'), el('export'));
+  if (sessions[source].state === 'succeeded' && sessions[source].account) {
+    void run(source === 'qq' ? 'export' : 'export_wechat');
+  } else {
+    void signIn(source, () => openSourceDialog(source), el('export'));
+  }
 });
 el('read-source-pack').addEventListener('click', () => {
   el('source-dialog').close();
@@ -1961,15 +2133,62 @@ el('xhs-select-device').addEventListener('click', () => {
   const endpoint = el('xhs-endpoint').value.trim();
   refreshXhsStatus(xhsManualDialog, '正在连接设备…', () => api().xhs_select_device(serial, adb, endpoint));
 });
-el('register').addEventListener('click', () => {
+function submitTransfer(ids, trigger) {
+  const current = navigation;
+  const requested = new Set(ids);
+  const source = isAccountTransfer() ? sourceAccount() : null;
+  const submit = async () => {
+    const destination = targetLogin();
+    if (!destination) {
+      message(describe(`${target}_login_required`), true);
+      return;
+    }
+    if (source === destination) {
+      message(describe('same_transfer_account'), true);
+      return;
+    }
+    const refreshed = await loadLibrary();
+    if (current !== navigation) return;
+    if (targetLogin() !== destination) {
+      message(describe('target_account_changed'), true);
+      return;
+    }
+    if (!refreshed) return;
+    if (source && sourceAccount() !== source) {
+      message('来源账号已变化，请重新选择表情。', true);
+      return;
+    }
+    const candidates = library.items.filter(item => requested.has(item.id) && !item.imported && !item.archive_only);
+    const unsupported = item => target === 'qq' && /\.wxgf$/i.test(item.name);
+    const available = candidates.filter(item => !unsupported(item));
+    const skipped = candidates.length - available.length;
+    if (!available.length) {
+      if (skipped) message(`QQ 不支持 wxgf，已跳过 ${skipped} 张。原文件保留。`, true);
+      else message('当前选择中没有待导入的表情。');
+      return;
+    }
+    const masked = destination.length > 4 ? `••••${destination.slice(-4)}` : '••••';
+    const skippedHint = skipped ? `（跳过 ${skipped} 张 QQ 不支持的 wxgf）` : '';
+    const prompt = `确认导入 ${available.length} 张表情到${platforms[target].name}账号 ${masked}${skippedHint}？`;
+    if (!window.confirm(prompt)) return;
+    await run('register', available.map(item => item.id), null, destination);
+  };
+  if (!targetLogin()) void signIn(target, submit, trigger);
+  else void submit();
+}
+
+el('register').addEventListener('click', event => {
   if (!selection.size) return;
   if (target === 'xiaohongshu') void run('xhs_import', [...selection]);
   else if (target === 'telegram') openTelegramDialog([...selection]);
-  else if (routes[route].source === 'telegram') {
-    void run('register', library.items.filter(item => selection.has(item.id)).map(item => item.id));
-  } else void run('register', [...selection]);
+  else {
+    const ids = routes[route].source === 'telegram'
+      ? library.items.filter(item => selection.has(item.id)).map(item => item.id)
+      : [...selection];
+    submitTransfer(ids, event.currentTarget);
+  }
 });
-el('register-all').addEventListener('click', () => {
+el('register-all').addEventListener('click', event => {
   const pending = pendingImports().map(item => item.id);
   if (target === 'xiaohongshu') {
     if (pending.length) void run('xhs_import', pending);
@@ -1979,13 +2198,7 @@ el('register-all').addEventListener('click', () => {
     if (pending.length) openTelegramDialog(pending);
     return;
   }
-  const accountTransfer = isAccountTransfer();
-  const scope = accountTransfer ? '来源账号中' : isExternal() && folder ? '当前来源中' : '库中';
-  const app = platforms[target].name;
-  const destination = accountTransfer || isExternal() ? `${app}账号 ${targetLogin()}` : app;
-  if (pending.length && window.confirm(`将${scope}待导入的 ${pending.length} 张表情导入${destination}？`)) {
-    void run('register', pending);
-  }
+  if (pending.length) submitTransfer(pending, event.currentTarget);
 });
 el('stop').addEventListener('click', async event => {
   const button = event.currentTarget;

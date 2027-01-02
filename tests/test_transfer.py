@@ -40,6 +40,10 @@ class FakeWechat(_StickerOperations):
             return {"ok": True}
         if route == "/custom-stickers":
             return {"items": [{"id": item} for item in self.images]}
+        if (method, route) == ("POST", "/sticker-syncs"):
+            return {"id": "sync"}
+        if route == "/jobs/sync":
+            return {"state": "available"}
         if method == "POST" and route == "/sticker-downloads":
             return {"id": "download"}
         if route == "/jobs/download":
@@ -280,6 +284,27 @@ class TransferTests(unittest.TestCase):
             self.assertTrue(result["cancelled"])
             self.assertEqual(result["exported"], 1)
             self.assertEqual(Path(result["files"][0]).read_bytes(), data)
+
+    def test_wechat_export_waits_for_sync_and_can_stop_before_reading_the_snapshot(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            data = sample(directory / "input.png")
+            client = FakeWechat({"first": data})
+            output = directory / "exported"
+            with patch.object(client, "_request", wraps=client._request) as request:
+                result = export_saved(client, output, refresh=True)
+                self.assertEqual(result["exported"], 1)
+                self.assertEqual([call.args for call in request.call_args_list[:4]], [
+                    ("GET", ""), ("POST", "/sticker-syncs"), ("GET", "/jobs/sync"),
+                    ("GET", "/custom-stickers"),
+                ])
+                request.reset_mock()
+                with patch.object(client, "_wait_job", side_effect=StickerApiError("cancelled")):
+                    result = export_saved(client, output, refresh=True)
+                self.assertTrue(result["cancelled"])
+                self.assertEqual([call.args for call in request.call_args_list], [
+                    ("GET", ""), ("POST", "/sticker-syncs"),
+                ])
 
     def test_import_checks_duplicates_and_confirms_an_opaque_emoji_id(self):
         with tempfile.TemporaryDirectory() as root:

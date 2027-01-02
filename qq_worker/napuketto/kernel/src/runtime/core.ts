@@ -260,7 +260,7 @@ export class NapukettoCore {
         if (wrapper === null || wrapper.loginService === null) {
             throw kernelError("wrapper/loginService 不可用，无法 QR 登录", "INVALID_STATE");
         }
-        const session = new QrLoginSession(wrapper.loginService);
+        const session = new QrLoginSession(wrapper.loginService, { scanTimeoutMs: opts.qrScanTimeoutMs });
         // 暴露句柄：登录期间外部可经 refreshQr() 手动刷新二维码（koishi 前端刷新按钮）。
         this.qrSession = session;
         // 调用方显式 qrCodePath 视为自行接管生命周期；默认路径是本次登录的临时材料。

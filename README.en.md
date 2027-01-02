@@ -32,7 +32,7 @@ We haven't found a workable implementation for the gray routes yet. [Pull reques
 ## Quick Start
 
 1. Under **Assets** on the release page, download the portable Windows x64 ZIP, not the `Source code` archive. Extract the entire ZIP, run `StickerCarry.exe`, and keep the `runtime` folder beside it.
-2. Choose a red route. For **QQ → WeChat**, sign in to QQ and export your favorites, select the stickers you want to move, then choose **Import selected** (`导入选中`) and follow the prompts to sign in to WeChat and finish the import.
+2. Choose a red route. For **QQ → WeChat**, sign in to QQ, then click **Export QQ favorites** (`导出 QQ 收藏`). Select the stickers to move and choose **Import selected** (`导入选中`). Follow the prompts to sign in to WeChat and confirm the import.
 
 The desktop interface is currently in Simplified Chinese.
 
@@ -41,6 +41,7 @@ The desktop interface is currently in Simplified Chinese.
 <details>
 <summary>More ways to use StickerCarry and common questions</summary>
 
+- **Before scanning the QQ code:** If the account you want to use is signed in to the official QQ desktop app, right-click its system tray icon and choose **Exit** (`退出`). Then scan the code in StickerCarry.
 - **Move favorites between accounts on the same platform:** Choose the account-transfer option on the home screen. Read the source account's collection first, then follow the prompts for the receiving account.
 - **Use a local image folder:** Click `+` beside the folder list and choose a folder. StickerCarry remembers its path between launches and lists it separately from **Exports** (`导出`). It does not copy or delete the originals. **All Stickers** (`全部表情`) combines current exports and images in added folders. QQ and WeChat same-platform account transfers show only that platform's account exports.
 - **Read Douyin or Telegram stickers:** Sign in to Douyin to read your favorites, or read sticker packs already cached by Telegram Desktop on this PC.
